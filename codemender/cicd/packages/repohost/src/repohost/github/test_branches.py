@@ -694,6 +694,33 @@ class TestStickyCommentAndDedup(unittest.TestCase):
     self.assertIn("core.fsmonitor=false", cmd)
     self.assertIn("--end-of-options", cmd)
 
+  @patch("requests.post")
+  def test_respects_ghes_api_and_server_urls(self, mock_post):
+    mock_resp = MagicMock()
+    mock_resp.status_code = 201
+    mock_resp.json.return_value = {"html_url": "https://ghes.example.com/c/1"}
+    mock_post.return_value = mock_resp
+
+    with patch.dict(
+        "os.environ",
+        {
+            "GITHUB_API_URL": "https://ghes.example.com/api/v3/",
+            "GITHUB_SERVER_URL": "https://ghes.example.com/",
+        },
+        clear=False,
+    ):
+      self.assertEqual(
+          create_pr_comment("fake-token", "org", "repo", 7, "hi"),
+          "https://ghes.example.com/org/repo/issues/7#issuecomment-1",
+      )
+      self.assertTrue(
+          post_commit_status("real-token", "org", "repo", "abc123", "success", "ok")
+      )
+      self.assertEqual(
+          mock_post.call_args.args[0],
+          "https://ghes.example.com/api/v3/repos/org/repo/statuses/abc123",
+      )
+
 
 if __name__ == "__main__":
   unittest.main()

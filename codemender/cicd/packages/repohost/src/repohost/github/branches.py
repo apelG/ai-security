@@ -29,7 +29,11 @@ from codemender.vcs.git import (
     parse_repo_owner_and_name,
     validate_https_git_url,
 )
-from repohost.github.client import is_bot_comment
+from repohost.github.client import (
+    is_bot_comment,
+    resolve_github_api_url,
+    resolve_github_server_url,
+)
 
 logger = logging.getLogger("codemender-orchestrator")
 
@@ -117,7 +121,7 @@ def _get_branch_via_api(
       "X-GitHub-Api-Version": "2022-11-28",
   }
   api_url = (
-      f"https://api.github.com/repos/{owner}/{repo}/branches/{branch_name}"
+      f"{resolve_github_api_url()}/repos/{owner}/{repo}/branches/{branch_name}"
   )
   # 3. Query GitHub REST API endpoint for branch existence
   resp = requests.get(api_url, headers=headers, timeout=10)
@@ -183,7 +187,7 @@ def _delete_branch_via_api(
       "X-GitHub-Api-Version": "2022-11-28",
   }
   # GitHub API endpoint to delete ref: DELETE /repos/{owner}/{repo}/git/refs/heads/{branch_name}
-  api_url = f"https://api.github.com/repos/{owner}/{repo}/git/refs/heads/{branch_name}"
+  api_url = f"{resolve_github_api_url()}/repos/{owner}/{repo}/git/refs/heads/{branch_name}"
   resp = requests.delete(api_url, headers=headers, timeout=15)
 
   # Status 204: Successfully deleted
@@ -287,7 +291,7 @@ def _fetch_default_branch_via_api(token: str, owner: str, repo: str) -> str:
   }
   # 3. Query repository metadata endpoint to get repository default branch
   resp = requests.get(
-      f"https://api.github.com/repos/{owner}/{repo}",
+      f"{resolve_github_api_url()}/repos/{owner}/{repo}",
       headers=headers,
       timeout=10,
   )
@@ -328,7 +332,7 @@ def _check_duplicate_pr_api(
 
   # 1. If head_branch is specified, perform O(1) targeted search first
   if head_branch:
-    target_url = f"https://api.github.com/repos/{owner}/{repo}/pulls?head={owner}:{head_branch}&state=open"
+    target_url = f"{resolve_github_api_url()}/repos/{owner}/{repo}/pulls?head={owner}:{head_branch}&state=open"
     resp = requests.get(target_url, headers=headers, timeout=15)
     if resp.status_code == 403 and any(
         msg in resp.text.lower() for msg in ["rate limit", "abuse detection"]
@@ -347,7 +351,7 @@ def _check_duplicate_pr_api(
 
   # 2. Paginate over open pull requests to check finding descriptions
   url: Optional[str] = (
-      f"https://api.github.com/repos/{owner}/{repo}/pulls?state=open&per_page=100"
+      f"{resolve_github_api_url()}/repos/{owner}/{repo}/pulls?state=open&per_page=100"
   )
 
   with requests.Session() as session:
@@ -424,10 +428,10 @@ def create_pr_comment(
   # 1. Handle mock GitHub token in test environments
   if token == "fake-token":
     logger.info("Mock GitHub token detected ('fake-token'), simulating PR comment.")
-    return f"https://github.com/{owner}/{repo}/issues/{pr_number}#issuecomment-1"
+    return f"{resolve_github_server_url()}/{owner}/{repo}/issues/{pr_number}#issuecomment-1"
 
   # 2. Build comment API URL and authorization headers
-  url = f"https://api.github.com/repos/{owner}/{repo}/issues/{pr_number}/comments"
+  url = f"{resolve_github_api_url()}/repos/{owner}/{repo}/issues/{pr_number}/comments"
   headers = {
       "Authorization": f"Bearer {token}",
       "Accept": "application/vnd.github+json",
@@ -466,10 +470,10 @@ def create_pull_request(
   # 1. Handle mock token in test suites
   if token == "fake-token":
     logger.info("Mock GitHub token detected ('fake-token'), simulating PR creation.")
-    return f"https://github.com/{owner}/{repo}/pull/1"
+    return f"{resolve_github_server_url()}/{owner}/{repo}/pull/1"
 
   # 2. Prepare PR creation payload with title, body, head branch, and base branch
-  url = f"https://api.github.com/repos/{owner}/{repo}/pulls"
+  url = f"{resolve_github_api_url()}/repos/{owner}/{repo}/pulls"
   headers = {
       "Authorization": f"Bearer {token}",
       "Accept": "application/vnd.github+json",
@@ -531,7 +535,7 @@ def _post_commit_status_api(
     return True
 
   # 2. Prepare status payload with state, description, context, and optional target URL
-  url = f"https://api.github.com/repos/{owner}/{repo}/statuses/{sha}"
+  url = f"{resolve_github_api_url()}/repos/{owner}/{repo}/statuses/{sha}"
   headers = {
       "Authorization": f"Bearer {token}",
       "Accept": "application/vnd.github+json",
@@ -620,7 +624,7 @@ def _fetch_pr_files(
       "X-GitHub-Api-Version": "2022-11-28",
   }
   url: Optional[str] = (
-      f"https://api.github.com/repos/{owner}/{repo}/pulls/{pr_number}/files?per_page=100"
+      f"{resolve_github_api_url()}/repos/{owner}/{repo}/pulls/{pr_number}/files?per_page=100"
   )
 
   # 3. Traverse every page, accumulating file entries
@@ -818,10 +822,10 @@ def _create_pr_review_api(
   # 1. Handle mock token in test suites
   if token == "fake-token":
     logger.info("Mock GitHub token detected ('fake-token'), simulating PR review.")
-    return f"https://github.com/{owner}/{repo}/pull/{pr_number}#pullrequestreview-1"
+    return f"{resolve_github_server_url()}/{owner}/{repo}/pull/{pr_number}#pullrequestreview-1"
 
   # 2. Prepare the review payload
-  url = f"https://api.github.com/repos/{owner}/{repo}/pulls/{pr_number}/reviews"
+  url = f"{resolve_github_api_url()}/repos/{owner}/{repo}/pulls/{pr_number}/reviews"
   headers = {
       "Authorization": f"Bearer {token}",
       "Accept": "application/vnd.github+json",
@@ -902,7 +906,7 @@ def _post_or_update_sticky_comment_api(
   # 1. Handle mock token in test suites
   if token == "fake-token":
     logger.info("Mock GitHub token detected ('fake-token'), simulating sticky comment.")
-    return f"https://github.com/{owner}/{repo}/issues/{pr_number}#issuecomment-1"
+    return f"{resolve_github_server_url()}/{owner}/{repo}/issues/{pr_number}#issuecomment-1"
 
   headers = {
       "Authorization": f"Bearer {token}",
@@ -918,7 +922,7 @@ def _post_or_update_sticky_comment_api(
   # 2. Search existing PR comments for the sticky marker
   existing_id: Optional[int] = None
   url: Optional[str] = (
-      f"https://api.github.com/repos/{owner}/{repo}/issues/{pr_number}/comments?per_page=100"
+      f"{resolve_github_api_url()}/repos/{owner}/{repo}/issues/{pr_number}/comments?per_page=100"
   )
   with requests.Session() as session:
     while url and existing_id is None:
@@ -938,14 +942,14 @@ def _post_or_update_sticky_comment_api(
   # 3. Update the existing comment in place, or create a new one
   if existing_id is not None:
     patch_url = (
-        f"https://api.github.com/repos/{owner}/{repo}/issues/comments/{existing_id}"
+        f"{resolve_github_api_url()}/repos/{owner}/{repo}/issues/comments/{existing_id}"
     )
     resp = requests.patch(
         patch_url, headers=headers, json={"body": marked_body}, timeout=15
     )
   else:
     post_url = (
-        f"https://api.github.com/repos/{owner}/{repo}/issues/{pr_number}/comments"
+        f"{resolve_github_api_url()}/repos/{owner}/{repo}/issues/{pr_number}/comments"
     )
     resp = requests.post(
         post_url, headers=headers, json={"body": marked_body}, timeout=15
@@ -1001,7 +1005,7 @@ def list_reviewed_finding_ids(
 
   try:
     url: Optional[str] = (
-        f"https://api.github.com/repos/{owner}/{repo}/pulls/{pr_number}/comments?per_page=100"
+        f"{resolve_github_api_url()}/repos/{owner}/{repo}/pulls/{pr_number}/comments?per_page=100"
     )
     with requests.Session() as session:
       while url:

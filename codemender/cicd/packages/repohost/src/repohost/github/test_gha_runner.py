@@ -2009,6 +2009,50 @@ class TestGhaRunnerRepoHostWiring(unittest.TestCase):
     self.assertEqual(store._repo, "custom-owner/custom-repo")
     self.assertEqual(store._pr_number, 123)
 
+  def test_create_repo_host_and_artifact_store_resolve_ghes_api_url(self):
+    env_with_api = {
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_TOKEN": "tok",
+        "GITHUB_API_URL": "https://ghes.example.com/api/v3/",
+    }
+    host = gha_runner.create_repo_host(env_with_api)
+    store = gha_runner.create_artifact_store(env_with_api)
+    self.assertEqual(host._api_url, "https://ghes.example.com/api/v3")
+    self.assertEqual(store._api_url, "https://ghes.example.com/api/v3")
+
+    env_with_server = {
+        "GITHUB_REPOSITORY": "o/r",
+        "GITHUB_TOKEN": "tok",
+        "GITHUB_SERVER_URL": "https://ghes.example.com/",
+    }
+    host_srv = gha_runner.create_repo_host(env_with_server)
+    store_srv = gha_runner.create_artifact_store(env_with_server)
+    self.assertEqual(host_srv._api_url, "https://ghes.example.com/api/v3")
+    self.assertEqual(store_srv._api_url, "https://ghes.example.com/api/v3")
+
+  def test_run_url_returns_empty_on_invalid_server_url(self):
+    for bad_server in (
+        "http://ghes.example.com",
+        "https://user:pass@ghes.example.com",
+        "ghes.example.com",
+        " / ",
+    ):
+      with self.subTest(bad_server=bad_server):
+        env = {
+            "GITHUB_SERVER_URL": bad_server,
+            "GITHUB_REPOSITORY": "o/r",
+            "GITHUB_RUN_ID": "12345",
+        }
+        self.assertEqual(gha_runner._run_url(env), "")
+    self.assertEqual(
+        gha_runner._run_url({
+            "GITHUB_SERVER_URL": "https://ghes.example.com/",
+            "GITHUB_REPOSITORY": "o/r",
+            "GITHUB_RUN_ID": "12345",
+        }),
+        "https://ghes.example.com/o/r/actions/runs/12345",
+    )
+
   def test_export_scan_artifacts_exports_per_finding_bundle_and_warns(self):
     with tempfile.TemporaryDirectory() as tmp_str:
       root = Path(tmp_str)

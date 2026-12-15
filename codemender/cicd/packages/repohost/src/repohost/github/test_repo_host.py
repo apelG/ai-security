@@ -1394,6 +1394,47 @@ class TestGitHubRepoHost(unittest.TestCase):
     with self.assertRaises(RepoHostAuthError):
       host.add_reaction("123", "eyes")
 
+  def test_api_url_resolves_from_ghes_env_and_explicit_override(self):
+    host_from_api_url = GitHubRepoHost(
+        event=self.default_event,
+        token="dummy-token",
+        env={"GITHUB_API_URL": "https://ghes.example.com/api/v3/"},
+        session=self.mock_session,
+    )
+    self.assertEqual(
+        host_from_api_url._api_url, "https://ghes.example.com/api/v3"
+    )
+
+    self.mock_session.post.return_value = _mock_response({"state": "success"}, 201)
+    host_from_api_url.set_security_gate(
+        SecurityGate(
+            state=SecurityGateState.SUCCESS,
+            context="CodeMender / Security Gate",
+            description="ok",
+        )
+    )
+    self.assertEqual(
+        self.mock_session.post.call_args.args[0],
+        "https://ghes.example.com/api/v3/repos/owner/repo/statuses/headabcdef1234",
+    )
+
+    host_from_server_url = GitHubRepoHost(
+        event=self.default_event,
+        token="dummy-token",
+        env={"GITHUB_SERVER_URL": "https://ghes.example.com/"},
+    )
+    self.assertEqual(
+        host_from_server_url._api_url, "https://ghes.example.com/api/v3"
+    )
+
+    host_explicit = GitHubRepoHost(
+        event=self.default_event,
+        token="dummy-token",
+        env={"GITHUB_API_URL": "https://ghes.example.com/api/v3"},
+        api_url="https://custom.example.com/api/v3/",
+    )
+    self.assertEqual(host_explicit._api_url, "https://custom.example.com/api/v3")
+
 
 if __name__ == "__main__":
   unittest.main()

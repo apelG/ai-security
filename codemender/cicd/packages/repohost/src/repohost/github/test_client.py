@@ -39,6 +39,7 @@ import repohost.github as github_pkg
 from repohost.github import client as github
 from repohost.github.client import (
     GITHUB_API_URL,
+    GITHUB_SERVER_URL,
     GitHubAuthError,
     GitHubClientError,
     GitHubRateLimitError,
@@ -56,6 +57,8 @@ from repohost.github.client import (
     post_patch_comment,
     react_to_review_comment,
     reply_to_comment,
+    resolve_github_api_url,
+    resolve_github_server_url,
     retry_on_exception,
     truncate_comment_body,
     update_review_comment,
@@ -78,6 +81,7 @@ class TestReExports(unittest.TestCase):
     expected_symbols = {
         "FINDING_TAG_RE": FINDING_TAG_RE,
         "GITHUB_API_URL": GITHUB_API_URL,
+        "GITHUB_SERVER_URL": GITHUB_SERVER_URL,
         "MAX_COMMENT_BODY_CHARS": MAX_COMMENT_BODY_CHARS,
         "ReviewResult": ReviewResult,
         "STICKY_SUMMARY_MARKER": STICKY_SUMMARY_MARKER,
@@ -91,6 +95,8 @@ class TestReExports(unittest.TestCase):
         "post_or_update_sticky_comment": post_or_update_sticky_comment,
         "post_patch_comment": post_patch_comment,
         "reply_to_comment": reply_to_comment,
+        "resolve_github_api_url": resolve_github_api_url,
+        "resolve_github_server_url": resolve_github_server_url,
         "retry_on_exception": retry_on_exception,
         "truncate_comment_body": truncate_comment_body,
     }
@@ -112,6 +118,13 @@ class TestTruncateAndFormatting(unittest.TestCase):
 
 @patch.object(github.time, "sleep", lambda _: None)
 class TestGitHubApi(unittest.TestCase):
+
+  def setUp(self):
+    env_patcher = patch.dict("os.environ", {}, clear=False)
+    env_patcher.start()
+    self.addCleanup(env_patcher.stop)
+    github.os.environ.pop("GITHUB_API_URL", None)
+    github.os.environ.pop("GITHUB_SERVER_URL", None)
 
   @patch.object(github.requests, "Session")
   def test_posts_and_updates_sticky_comment_with_pagination(self, mock_session_cls):
@@ -344,6 +357,141 @@ class TestGitHubApi(unittest.TestCase):
     with self.assertRaises(GitHubClientError):
       fetch_finding_sarif_from_artifact("o/r", 7, "tok", "f1")
 
+
+@patch.object(github.time, "sleep", lambda _: None)
+class TestGhesApiUrlResolution(unittest.TestCase):
+
+  def test_resolve_github_server_url(self):
+    self.assertEqual(github.resolve_github_server_url({}), "https://github.com")
+    self.assertEqual(
+        github.resolve_github_server_url(
+            {"GITHUB_SERVER_URL": "https://ghes.example.com/"}
+        ),
+        "https://ghes.example.com",
+    )
+
+  def test_resolve_github_api_url_precedence(self):
+    self.assertEqual(
+        github.resolve_github_api_url({}), "https://api.github.com"
+    )
+    self.assertEqual(
+        github.resolve_github_api_url(
+            {"GITHUB_SERVER_URL": "https://github.com/"}
+        ),
+        "https://api.github.com",
+    )
+    self.assertEqual(
+        github.resolve_github_api_url(
+            {"GITHUB_SERVER_URL": "https://GitHub.com/"}
+        ),
+        "https://api.github.com",
+    )
+    self.assertEqual(
+        github.resolve_github_api_url(
+            {"GITHUB_SERVER_URL": "https://ghes.example.com/"}
+        ),
+        "https://ghes.example.com/api/v3",
+    )
+    self.assertEqual(
+        github.resolve_github_api_url({
+            "GITHUB_SERVER_URL": "https://ghes.example.com",
+            "GITHUB_API_URL": "https://api.ghes.example.com/v3/",
+        }),
+        "https://api.ghes.example.com/v3",
+    )
+    self.assertEqual(
+        github.resolve_github_api_url(
+            {"GITHUB_API_URL": "https://ghes.example.com/api/v3"},
+            api_url="https://override.example.com/api/v3/",
+        ),
+        "https://override.example.com/api/v3",
+    )
+    for bad_override in ("", "   ", " / ", "http://ghes.example.com/api/v3"):
+      with self.subTest(bad_override=bad_override):
+        with self.assertRaises(ValueError):
+          github.resolve_github_api_url(
+              {"GITHUB_API_URL": "https://ghes.example.com/api/v3"},
+              api_url=bad_override,
+          )
+
+  def test_resolve_github_urls_fail_closed_on_invalid_inputs(self):
+    invalid_urls = [
+        "http://github.com",
+        "http://ghes.example.com",
+        "http://ghes.example.com/api/v3",
+        "ghes.example.com",
+        "https://user:pass@ghes.example.com",
+        "https://user@ghes.example.com",
+        "https://ghes.example.com?x=1",
+        "https://ghes.example.com#frag",
+        "https://ghes.example.com;p=1",
+        "https://ghes.example.com:notaport",
+        "https://",
+        " / ",
+    ]
+    for bad_url in invalid_urls:
+      with self.subTest(env_var="GITHUB_SERVER_URL", bad_url=bad_url):
+        with self.assertRaises(ValueError):
+          github.resolve_github_server_url({"GITHUB_SERVER_URL": bad_url})
+        with self.assertRaises(ValueError):
+          github.resolve_github_api_url({"GITHUB_SERVER_URL": bad_url})
+      with self.subTest(env_var="GITHUB_API_URL", bad_url=bad_url):
+        with self.assertRaises(ValueError):
+          github.resolve_github_api_url({"GITHUB_API_URL": bad_url})
+
+  @patch.object(github.requests, "Session")
+  def test_client_functions_respect_ghes_env_and_explicit_api_url(
+      self, mock_session_cls
+  ):
+    session = mock_session_cls.return_value.__enter__.return_value
+    session.delete.return_value = _response({}, 204)
+    session.get.return_value = _response([])
+    session.post.return_value = _response({"html_url": "https://ghes/1", "id": 1}, 201)
+    session.patch.return_value = _response({"html_url": "https://ghes/1", "id": 1}, 200)
+
+    with patch.dict(
+        "os.environ",
+        {"GITHUB_API_URL": "https://ghes.example.com/api/v3/"},
+        clear=False,
+    ):
+      self.assertTrue(delete_review_comment("o/r", 42, "tok"))
+      self.assertEqual(
+          session.delete.call_args.args[0],
+          "https://ghes.example.com/api/v3/repos/o/r/pulls/comments/42",
+      )
+
+      get_pr_diff_line_ranges("o/r", 7, "tok")
+      self.assertEqual(
+          session.get.call_args.args[0],
+          "https://ghes.example.com/api/v3/repos/o/r/pulls/7/files?per_page=100",
+      )
+
+      reply_to_comment("o/r", 7, "tok", 10, "hi")
+      self.assertEqual(
+          session.post.call_args.args[0],
+          "https://ghes.example.com/api/v3/repos/o/r/pulls/7/comments/10/replies",
+      )
+
+      update_review_comment("o/r", 10, "tok", "updated")
+      self.assertEqual(
+          session.patch.call_args.args[0],
+          "https://ghes.example.com/api/v3/repos/o/r/pulls/comments/10",
+      )
+
+      react_to_review_comment("o/r", 10, "tok")
+      self.assertEqual(
+          session.post.call_args.args[0],
+          "https://ghes.example.com/api/v3/repos/o/r/pulls/comments/10/reactions",
+      )
+
+      # Explicit api_url overrides environment variable.
+      get_sticky_comment_body(
+          "o/r", 7, "tok", api_url="https://override.example.com/api/v3/"
+      )
+      self.assertEqual(
+          session.get.call_args.args[0],
+          "https://override.example.com/api/v3/repos/o/r/issues/7/comments?per_page=100",
+      )
 
 
 if __name__ == "__main__":

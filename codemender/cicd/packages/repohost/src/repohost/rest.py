@@ -36,6 +36,45 @@ _LINK_NEXT_RESULTS = re.compile(r'<([^>]+)>\s*;\s*rel="next"', re.IGNORECASE)
 MAX_PAGINATION_PAGES = 100
 
 
+def validate_https_base_url(url: str, *, label: str = "URL") -> str:
+  """Validates and normalizes an HTTPS base URL (strips whitespace and trailing slashes).
+
+  Raises:
+    ValueError: If `url` is not a valid `https://` URL with a hostname, or if it
+      contains embedded credentials, whitespace/control characters, params,
+      query string, fragment, or an invalid port.
+  """
+  if not isinstance(url, str):
+    raise ValueError(f"Invalid {label}: expected a string.")
+  cleaned = url.strip().rstrip("/")
+  if not cleaned:
+    raise ValueError(f"Invalid {label}: URL must not be empty.")
+  if any(ch.isspace() or ord(ch) < 0x20 for ch in cleaned):
+    raise ValueError(
+        f"Invalid {label}: URL must not contain whitespace or control"
+        " characters."
+    )
+  parsed = urllib.parse.urlparse(cleaned)
+  if parsed.scheme.lower() != "https" or not parsed.hostname:
+    raise ValueError(
+        f"Invalid {label}: must use https:// with a valid hostname."
+    )
+  if parsed.username is not None or parsed.password is not None:
+    raise ValueError(
+        f"Invalid {label}: embedded credentials are not allowed."
+    )
+  try:
+    _ = parsed.port
+  except ValueError as error:
+    raise ValueError(f"Invalid {label}: invalid port.") from error
+  if parsed.params or ";" in parsed.netloc or parsed.query or parsed.fragment:
+    raise ValueError(
+        f"Invalid {label}: query strings, params, and fragments are not"
+        " allowed."
+    )
+  return cleaned
+
+
 def _origin_tuple(url: str) -> tuple[str, str, int]:
   """Extracts normalized (scheme, hostname, effective_port) for a URL."""
   parsed = urllib.parse.urlsplit(url)

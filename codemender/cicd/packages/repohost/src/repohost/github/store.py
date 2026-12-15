@@ -32,11 +32,11 @@ from artifactstore import (
     ArtifactStoreRateLimitError,
 )
 from repohost.github.client import (
-    GITHUB_API_URL,
     GitHubAuthError,
     GitHubClientError,
     GitHubRateLimitError,
     fetch_finding_sarif_from_artifact,
+    resolve_github_api_url,
 )
 
 logger = logging.getLogger("codemender-github-artifactstore")
@@ -55,7 +55,8 @@ class GitHubActionsArtifactStore(ArtifactStore):
       repo: str,
       pr_number: Optional[int] = None,
       token: Optional[str] = None,
-      api_url: str = GITHUB_API_URL,
+      env: Optional[Mapping[str, str]] = None,
+      api_url: Optional[str] = None,
       session: Optional[requests.Session] = None,
   ) -> None:
     if not repo or not repo.strip():
@@ -63,12 +64,15 @@ class GitHubActionsArtifactStore(ArtifactStore):
           "GitHubActionsArtifactStore requires a non-empty repository name"
           " (e.g. 'owner/repo')."
       )
+    self._env: Mapping[str, str] = (
+        dict(os.environ) if env is None else dict(env)
+    )
     self._repo: str = repo.strip()
     self._pr_number: Optional[int] = pr_number
     self._token: str = (
-        token if token is not None else os.environ.get("GITHUB_TOKEN", "")
+        token if token is not None else self._env.get("GITHUB_TOKEN", "")
     ).strip()
-    self._api_url: str = api_url.rstrip("/")
+    self._api_url: str = resolve_github_api_url(self._env, api_url=api_url)
     self._session: Optional[requests.Session] = session
 
   def get_finding_sarif(

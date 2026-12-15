@@ -42,6 +42,7 @@ from repohost.github.branches import (
 )
 from repohost.github.client import (
     GITHUB_API_URL,
+    GITHUB_SERVER_URL,
     MAX_COMMENT_BODY_CHARS,
     ReviewResult,
     create_review_with_suggestions,
@@ -51,6 +52,8 @@ from repohost.github.client import (
     post_or_update_sticky_comment,
     post_patch_comment,
     reply_to_comment,
+    resolve_github_api_url,
+    resolve_github_server_url,
     retry_on_exception,
     truncate_comment_body,
 )

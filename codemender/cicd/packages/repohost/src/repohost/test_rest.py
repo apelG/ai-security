@@ -34,6 +34,7 @@ from repohost.rest import (
     get_pages,
     parse_json,
     parse_utc_timestamp,
+    validate_https_base_url,
 )
 
 
@@ -343,6 +344,36 @@ class TestRepoHostRest(unittest.TestCase):
     for invalid in (None, "", "   ", "not-a-timestamp", 12345, ["2026-01-01"]):
       with self.subTest(invalid=invalid):
         self.assertIsNone(parse_utc_timestamp(invalid))
+
+  def test_validate_https_base_url(self):
+    self.assertEqual(
+        validate_https_base_url("https://ghes.example.com/"),
+        "https://ghes.example.com",
+    )
+    self.assertEqual(
+        validate_https_base_url("  https://ghes.example.com:8443/api/v3/// "),
+        "https://ghes.example.com:8443/api/v3",
+    )
+    invalid_cases = [
+        "",
+        "   ",
+        " / ",
+        "http://ghes.example.com",
+        "ghes.example.com",
+        "https://",
+        "https://user:secret@ghes.example.com",
+        "https://user@ghes.example.com",
+        "https://ghes.example.com?x=1",
+        "https://ghes.example.com#frag",
+        "https://ghes.example.com;p=1",
+        "https://ghes.example.com:badport",
+        "https://ghes.example.com\nX-Injected: 1",
+    ]
+    for bad_url in invalid_cases:
+      with self.subTest(bad_url=bad_url):
+        with self.assertRaises(ValueError) as ctx:
+          validate_https_base_url(bad_url, label="GITHUB_API_URL")
+        self.assertNotIn("secret", str(ctx.exception))
 
 
 if __name__ == "__main__":

@@ -136,7 +136,7 @@ from repohost.formatting import (
     default_render_verify_reply,
     verify_tag,
 )
-from repohost.github.client import is_bot_comment
+from repohost.github.client import is_bot_comment, resolve_github_server_url
 from repohost.github.repo_host import GitHubRepoHost
 from repohost.github.store import GitHubActionsArtifactStore
 from repohost.models import RepoHostError
@@ -399,17 +399,11 @@ def create_artifact_store(
         pass
 
   token = env.get("GITHUB_TOKEN", "")
-  server_url = env.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
-  api_url = env.get("GITHUB_API_URL") or (
-      "https://api.github.com"
-      if server_url == "https://github.com"
-      else f"{server_url}/api/v3"
-  )
   return GitHubActionsArtifactStore(
       repo=resolved_repo,
       pr_number=resolved_pr,
       token=token,
-      api_url=api_url,
+      env=env,
   )
 
 
@@ -1054,7 +1048,10 @@ def max_parallel_fixes(env: Mapping[str, str]) -> int:
 
 def _run_url(env: Mapping[str, str]) -> str:
   """Builds a validated GitHub Actions workflow run URL, or empty string."""
-  server = (env.get("GITHUB_SERVER_URL") or "https://github.com").strip()
+  try:
+    server = resolve_github_server_url(env)
+  except ValueError:
+    return ""
   repo = (env.get("GITHUB_REPOSITORY") or "").strip()
   run_id = (env.get("GITHUB_RUN_ID") or "").strip()
   if not (server and repo and run_id):
@@ -1082,7 +1079,7 @@ def _run_url(env: Mapping[str, str]) -> str:
     return ""
   if not _SAFE_RUN_ID_RE.match(run_id):
     return ""
-  return f"{server.rstrip('/')}/{owner}/{repo_name}/actions/runs/{run_id}"
+  return f"{server}/{owner}/{repo_name}/actions/runs/{run_id}"
 
 
 # Governing: docs/openspec/specs/tech/components/repohost/spec.md#req-0007

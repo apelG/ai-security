@@ -40,8 +40,9 @@ from repohost.formatting import (
     truncate_status_description,
 )
 from repohost.github.client import (
-    GITHUB_API_URL,
     is_bot_comment,
+    resolve_github_api_url,
+    resolve_github_server_url,
     truncate_comment_body,
 )
 from repohost.models import (
@@ -81,7 +82,7 @@ class GitHubRepoHost(RepoHost):
       head_sha: Optional[str] = None,
       event: Optional[Mapping[str, Any]] = None,
       env: Optional[Mapping[str, str]] = None,
-      api_url: str = GITHUB_API_URL,
+      api_url: Optional[str] = None,
       session: Optional[requests.Session] = None,
   ) -> None:
     self._env: Mapping[str, str] = (
@@ -94,7 +95,7 @@ class GitHubRepoHost(RepoHost):
     self._pr_number: Optional[int] = pr_number
     self._head_sha: Optional[str] = head_sha
     self._event: Optional[Mapping[str, Any]] = event
-    self._api_url: str = api_url.rstrip("/")
+    self._api_url: str = resolve_github_api_url(self._env, api_url=api_url)
     self._session: Optional[requests.Session] = session
     self._cached_context: Optional[ChangeContext] = None
 
@@ -498,9 +499,7 @@ class GitHubRepoHost(RepoHost):
 
     # 3. Fallback to workflow run artifacts link when review comments cannot
     # be posted (e.g. line or file is entirely outside the PR diff).
-    server_url = self._env.get(
-        "GITHUB_SERVER_URL", "https://github.com"
-    ).rstrip("/")
+    server_url = resolve_github_server_url(self._env)
     run_id = self._env.get("GITHUB_RUN_ID", "")
     artifacts_url = (
         f"{server_url}/{self._repo}/actions/runs/{run_id}#artifacts"

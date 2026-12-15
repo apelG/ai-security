@@ -32,6 +32,7 @@ import dataclasses
 import functools
 import io
 import logging
+import os
 import re
 import time
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
@@ -47,11 +48,53 @@ from repohost.formatting import (
     sanitize_line,
     truncate_markdown_comment,
 )
+from repohost.rest import validate_https_base_url
 import requests
 
 logger = logging.getLogger("codemender-github-actions")
 
+GITHUB_SERVER_URL = "https://github.com"
 GITHUB_API_URL = "https://api.github.com"
+
+
+def resolve_github_server_url(
+    env: Optional[Mapping[str, str]] = None,
+) -> str:
+  """Resolves and validates the GitHub web server URL from environment (supports GHES)."""
+  source = os.environ if env is None else env
+  raw = (source.get("GITHUB_SERVER_URL") or "").strip()
+  if not raw:
+    return GITHUB_SERVER_URL
+  return validate_https_base_url(raw, label="GITHUB_SERVER_URL")
+
+
+def resolve_github_api_url(
+    env: Optional[Mapping[str, str]] = None,
+    *,
+    api_url: Optional[str] = None,
+) -> str:
+  """Resolves and validates the GitHub REST API base URL from an override or environment (supports GHES).
+
+  Precedence:
+    1. Explicit `api_url` argument when not `None` (must be a valid `https://` URL).
+    2. `GITHUB_API_URL` when set and non-empty (must be a valid `https://` URL).
+    3. `https://api.github.com` when `GITHUB_SERVER_URL` is unset or `https://github.com`.
+    4. `{GITHUB_SERVER_URL}/api/v3` for GitHub Enterprise Server / custom hosts.
+  """
+  if api_url is not None:
+    return validate_https_base_url(api_url, label="api_url")
+  source = os.environ if env is None else env
+  explicit = (source.get("GITHUB_API_URL") or "").strip()
+  if explicit:
+    return validate_https_base_url(explicit, label="GITHUB_API_URL")
+  server_url = resolve_github_server_url(source)
+  if server_url.lower() == GITHUB_SERVER_URL:
+    return GITHUB_API_URL
+  return f"{server_url}/api/v3"
+
+
+def _resolve_api_url(api_url: Optional[str]) -> str:
+  return resolve_github_api_url(api_url=api_url)
 
 _MAX_ARTIFACT_FILE_BYTES = 20 * 1024 * 1024
 
@@ -117,7 +160,12 @@ def is_bot_comment(comment: Optional[Mapping[str, Any]]) -> bool:
 
 
 def post_or_update_sticky_comment(
-    token: str, repo: str, pr_number: int, body: str
+    token: str,
+    repo: str,
+    pr_number: int,
+    body: str,
+    *,
+    api_url: Optional[str] = None,
 ) -> Optional[str]:
   """Posts or updates the CodeMender PR comment. Never raises.
 
@@ -126,39 +174,54 @@ def post_or_update_sticky_comment(
     repo: Repository in `owner/name` form (e.g. `$GITHUB_REPOSITORY`).
     pr_number: Pull request number.
     body: Markdown body. Truncated to GitHub's limit if needed.
+    api_url: Optional GitHub REST API base URL (defaults to env / github.com).
 
   Returns:
     The comment's HTML URL, or None if posting failed (failure is logged).
   """
   try:
-    return _post_or_update_sticky_comment_api(token, repo, pr_number, body)
+    return _post_or_update_sticky_comment_api(
+        token, repo, pr_number, body, api_url=api_url
+    )
   except Exception as e:  # pylint: disable=broad-exception-caught
     logger.warning("Failed to post CodeMender comment on PR #%d: %s", pr_number, e)
     return None
 
 
-def delete_review_comment(repo: str, comment_id: int, token: str) -> bool:
+def delete_review_comment(
+    repo: str,
+    comment_id: int,
+    token: str,
+    *,
+    api_url: Optional[str] = None,
+) -> bool:
   """Deletes a single PR review comment (`DELETE /repos/{repo}/pulls/comments/{comment_id}`).
 
   Args:
     repo: Repository in `owner/name` form.
     comment_id: Positive review comment ID to delete.
     token: GitHub token with `pull-requests: write`.
+    api_url: Optional GitHub REST API base URL (defaults to env / github.com).
 
   Returns:
     `True` if the comment was deleted or already absent (`404`), `False` otherwise.
   """
   if not _positive_id(comment_id):
     return False
+  base_url = _resolve_api_url(api_url)
   return _delete(
-      f"{GITHUB_API_URL}/repos/{repo}/pulls/comments/{comment_id}",
+      f"{base_url}/repos/{repo}/pulls/comments/{comment_id}",
       token,
       f"review comment {comment_id} in {repo}",
   )
 
 
 def delete_codemender_review_comments(
-    repo: str, pr_number: int, token: str
+    repo: str,
+    pr_number: int,
+    token: str,
+    *,
+    api_url: Optional[str] = None,
 ) -> Optional[int]:
   """Deletes all existing bot-authored CodeMender review comments on the PR.
 
@@ -172,13 +235,15 @@ def delete_codemender_review_comments(
     repo: Repository in `owner/name` form.
     pr_number: Pull request number.
     token: GitHub token with `pull-requests: write`.
+    api_url: Optional GitHub REST API base URL (defaults to env / github.com).
 
   Returns:
     Number of review comments deleted, or `None` if listing or any deletion
     failed.
   """
+  base_url = _resolve_api_url(api_url)
   comments = _get_pages(
-      f"{GITHUB_API_URL}/repos/{repo}/pulls/{pr_number}/comments?per_page=100",
+      f"{base_url}/repos/{repo}/pulls/{pr_number}/comments?per_page=100",
       token,
       f"the review comments of PR #{pr_number}",
   )
@@ -219,7 +284,7 @@ def delete_codemender_review_comments(
   deleted = 0
   all_ok = True
   for cid in (*reply_ids, *root_ids):
-    if delete_review_comment(repo, cid, token):
+    if delete_review_comment(repo, cid, token, api_url=base_url):
       deleted += 1
     else:
       all_ok = False
@@ -227,7 +292,11 @@ def delete_codemender_review_comments(
 
 
 def get_pr_diff_line_ranges(
-    repo: str, pr_number: int, token: str
+    repo: str,
+    pr_number: int,
+    token: str,
+    *,
+    api_url: Optional[str] = None,
 ) -> Optional[Dict[str, Set[int]]]:
   """Maps each file in the PR diff to the set of 1-based RIGHT-side line numbers.
 
@@ -235,13 +304,15 @@ def get_pr_diff_line_ranges(
     repo: Repository in `owner/name` form.
     pr_number: Pull request number.
     token: GitHub token with `pull-requests: read`.
+    api_url: Optional GitHub REST API base URL (defaults to env / github.com).
 
   Returns:
     Mapping of repo-relative file path to 1-based RIGHT-side line numbers in the
     PR diff hunks, or `None` if the API request failed.
   """
+  base_url = _resolve_api_url(api_url)
   files = _get_pages(
-      f"{GITHUB_API_URL}/repos/{repo}/pulls/{pr_number}/files?per_page=100",
+      f"{base_url}/repos/{repo}/pulls/{pr_number}/files?per_page=100",
       token,
       f"the files of PR #{pr_number}",
   )
@@ -273,6 +344,7 @@ def create_review_with_suggestions(
     tag: str,
     *,
     notes: Sequence[str] = (),
+    api_url: Optional[str] = None,
 ) -> ReviewResult:
   """Posts a fix as a PR review containing one-click suggestion comments.
 
@@ -285,6 +357,7 @@ def create_review_with_suggestions(
     header: Finding summary header line.
     tag: Hidden HTML finding marker (`finding_tag(finding_id)`).
     notes: Optional note lines to include above each suggestion block.
+    api_url: Optional GitHub REST API base URL (defaults to env / github.com).
 
   Returns:
     `ReviewResult` with the review URL, HTTP status, and first review comment ID.
@@ -339,8 +412,9 @@ def create_review_with_suggestions(
   if head_sha:
     payload["commit_id"] = head_sha
 
+  base_url = _resolve_api_url(api_url)
   result, response = _post(
-      f"{GITHUB_API_URL}/repos/{repo}/pulls/{pr_number}/reviews",
+      f"{base_url}/repos/{repo}/pulls/{pr_number}/reviews",
       token,
       payload,
       f"a review of {len(hunks)} suggestion(s) on PR #{pr_number}",
@@ -350,7 +424,9 @@ def create_review_with_suggestions(
   review_id = _positive_id(response.get("id"))
   return dataclasses.replace(
       result,
-      comment_id=_first_review_comment_id(repo, pr_number, token, review_id),
+      comment_id=_first_review_comment_id(
+          repo, pr_number, token, review_id, api_url=base_url
+      ),
   )
 
 
@@ -362,6 +438,8 @@ def post_patch_comment(
     path: str,
     line: int,
     body: str,
+    *,
+    api_url: Optional[str] = None,
 ) -> ReviewResult:
   """Posts a fallback patch comment on `path:line`, falling back to file-level on 422.
 
@@ -373,11 +451,13 @@ def post_patch_comment(
     path: Repo-relative file path to attach the review comment to.
     line: 1-based RIGHT-side line number (or `<= 0` to post directly on the file).
     body: Markdown comment body.
+    api_url: Optional GitHub REST API base URL (defaults to env / github.com).
 
   Returns:
     `ReviewResult` with the posted comment's URL, status, and comment ID.
   """
-  url = f"{GITHUB_API_URL}/repos/{repo}/pulls/{pr_number}/comments"
+  base_url = _resolve_api_url(api_url)
+  url = f"{base_url}/repos/{repo}/pulls/{pr_number}/comments"
   base: Dict[str, Any] = {"body": truncate_comment_body(body), "path": path}
   if head_sha:
     base["commit_id"] = head_sha
@@ -400,7 +480,13 @@ def post_patch_comment(
 
 
 def reply_to_comment(
-    repo: str, pr_number: int, token: str, comment_id: int, body: str
+    repo: str,
+    pr_number: int,
+    token: str,
+    comment_id: int,
+    body: str,
+    *,
+    api_url: Optional[str] = None,
 ) -> ReviewResult:
   """Replies to a review comment thread.
 
@@ -410,14 +496,16 @@ def reply_to_comment(
     token: GitHub token with `pull-requests: write`.
     comment_id: ID of the top-level review comment to reply to.
     body: Markdown reply body.
+    api_url: Optional GitHub REST API base URL (defaults to env / github.com).
 
   Returns:
     `ReviewResult` indicating whether the reply succeeded.
   """
   if not _positive_id(comment_id):
     return ReviewResult(ok=False)
+  base_url = _resolve_api_url(api_url)
   result, response = _post(
-      f"{GITHUB_API_URL}/repos/{repo}/pulls/{pr_number}/comments/{comment_id}/replies",
+      f"{base_url}/repos/{repo}/pulls/{pr_number}/comments/{comment_id}/replies",
       token,
       {"body": truncate_comment_body(body)},
       f"a reply to review comment {comment_id} on PR #{pr_number}",
@@ -426,13 +514,19 @@ def reply_to_comment(
 
 
 def update_review_comment(
-    repo: str, comment_id: int, token: str, body: str
+    repo: str,
+    comment_id: int,
+    token: str,
+    body: str,
+    *,
+    api_url: Optional[str] = None,
 ) -> ReviewResult:
   """Updates an existing PR review comment in place (`PATCH`)."""
   if not _positive_id(comment_id):
     return ReviewResult(ok=False)
+  base_url = _resolve_api_url(api_url)
   result, response = _post(
-      f"{GITHUB_API_URL}/repos/{repo}/pulls/comments/{comment_id}",
+      f"{base_url}/repos/{repo}/pulls/comments/{comment_id}",
       token,
       {"body": truncate_comment_body(body)},
       f"an update to review comment {comment_id}",
@@ -442,13 +536,19 @@ def update_review_comment(
 
 
 def react_to_review_comment(
-    repo: str, comment_id: int, token: str, content: str = "eyes"
+    repo: str,
+    comment_id: int,
+    token: str,
+    content: str = "eyes",
+    *,
+    api_url: Optional[str] = None,
 ) -> bool:
   """Adds a reaction (default: `eyes`) to a PR review comment."""
   if not _positive_id(comment_id):
     return False
+  base_url = _resolve_api_url(api_url)
   result, _ = _post(
-      f"{GITHUB_API_URL}/repos/{repo}/pulls/comments/{comment_id}/reactions",
+      f"{base_url}/repos/{repo}/pulls/comments/{comment_id}/reactions",
       token,
       {"content": content},
       f"a {content!r} reaction to review comment {comment_id}",
@@ -457,13 +557,18 @@ def react_to_review_comment(
 
 
 def get_review_comment(
-    repo: str, comment_id: int, token: str
+    repo: str,
+    comment_id: int,
+    token: str,
+    *,
+    api_url: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
   """Fetches a single PR review comment by ID, or `None` if unavailable."""
   if not _positive_id(comment_id):
     return None
+  base_url = _resolve_api_url(api_url)
   data = _get_object(
-      f"{GITHUB_API_URL}/repos/{repo}/pulls/comments/{comment_id}",
+      f"{base_url}/repos/{repo}/pulls/comments/{comment_id}",
       token,
       f"review comment {comment_id}",
   )
@@ -471,11 +576,16 @@ def get_review_comment(
 
 
 def list_verify_comments(
-    repo: str, pr_number: int, token: str
+    repo: str,
+    pr_number: int,
+    token: str,
+    *,
+    api_url: Optional[str] = None,
 ) -> Optional[List[VerifyComment]]:
   """Lists existing bot verification comments on the PR."""
+  base_url = _resolve_api_url(api_url)
   comments = _get_pages(
-      f"{GITHUB_API_URL}/repos/{repo}/pulls/{pr_number}/comments?per_page=100",
+      f"{base_url}/repos/{repo}/pulls/{pr_number}/comments?per_page=100",
       token,
       f"the review comments of PR #{pr_number}",
   )
@@ -505,11 +615,16 @@ def list_verify_comments(
 
 
 def has_other_active_verify_runs(
-    repo: str, token: str, current_run_id: str
+    repo: str,
+    token: str,
+    current_run_id: str,
+    *,
+    api_url: Optional[str] = None,
 ) -> bool:
   """Returns True if another `pull_request_review_comment` workflow run is active."""
+  base_url = _resolve_api_url(api_url)
   data = _get_object(
-      f"{GITHUB_API_URL}/repos/{repo}/actions/runs"
+      f"{base_url}/repos/{repo}/actions/runs"
       "?event=pull_request_review_comment&per_page=20",
       token,
       f"active verify workflow runs for {repo}",
@@ -526,10 +641,17 @@ def has_other_active_verify_runs(
   )
 
 
-def get_sticky_comment_body(repo: str, pr_number: int, token: str) -> str:
+def get_sticky_comment_body(
+    repo: str,
+    pr_number: int,
+    token: str,
+    *,
+    api_url: Optional[str] = None,
+) -> str:
   """Returns the body of CodeMender's sticky summary comment on the PR, or ''."""
+  base_url = _resolve_api_url(api_url)
   comments = _get_pages(
-      f"{GITHUB_API_URL}/repos/{repo}/issues/{pr_number}/comments?per_page=100",
+      f"{base_url}/repos/{repo}/issues/{pr_number}/comments?per_page=100",
       token,
       f"the issue comments of PR #{pr_number}",
   )
@@ -575,9 +697,9 @@ def _fetch_finding_sarif_with_session(
     token: str,
     finding_id: str,
     *,
-    api_url: str = GITHUB_API_URL,
+    api_url: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-  base_url = api_url.rstrip("/")
+  base_url = _resolve_api_url(api_url)
   headers = _headers(token)
   url = (
       f"{base_url}/repos/{repo}/actions/artifacts"
@@ -661,7 +783,7 @@ def fetch_finding_sarif_from_artifact(
     token: str,
     finding_id: str,
     *,
-    api_url: str = GITHUB_API_URL,
+    api_url: Optional[str] = None,
     session: Optional[requests.Session] = None,
 ) -> Optional[Dict[str, Any]]:
   """Downloads the PR's scan artifact and returns 1-result SARIF for finding.
@@ -879,23 +1001,31 @@ def _get_pages(url: str, token: str, what: str) -> Optional[List[Any]]:
 
 @retry_on_exception(max_tries=3, initial_delay=3, backoff_factor=2)
 def _post_or_update_sticky_comment_api(
-    token: str, repo: str, pr_number: int, body: str
+    token: str,
+    repo: str,
+    pr_number: int,
+    body: str,
+    *,
+    api_url: Optional[str] = None,
 ) -> Optional[str]:
+  base_url = _resolve_api_url(api_url)
   marked_body = f"{STICKY_SUMMARY_MARKER}\n" + truncate_comment_body(
       body, reserved=len(STICKY_SUMMARY_MARKER) + 1
   )
   with requests.Session() as session:
-    existing_id = _find_sticky_comment_id(session, token, repo, pr_number)
+    existing_id = _find_sticky_comment_id(
+        session, token, repo, pr_number, api_url=base_url
+    )
     if existing_id is not None:
       resp = session.patch(
-          f"{GITHUB_API_URL}/repos/{repo}/issues/comments/{existing_id}",
+          f"{base_url}/repos/{repo}/issues/comments/{existing_id}",
           headers=_headers(token),
           json={"body": marked_body},
           timeout=_REQUEST_TIMEOUT_SECONDS,
       )
     else:
       resp = session.post(
-          f"{GITHUB_API_URL}/repos/{repo}/issues/{pr_number}/comments",
+          f"{base_url}/repos/{repo}/issues/{pr_number}/comments",
           headers=_headers(token),
           json={"body": marked_body},
           timeout=_REQUEST_TIMEOUT_SECONDS,
@@ -905,10 +1035,16 @@ def _post_or_update_sticky_comment_api(
 
 
 def _find_sticky_comment_id(
-    session: requests.Session, token: str, repo: str, pr_number: int
+    session: requests.Session,
+    token: str,
+    repo: str,
+    pr_number: int,
+    *,
+    api_url: Optional[str] = None,
 ) -> Optional[int]:
+  base_url = _resolve_api_url(api_url)
   url: Optional[str] = (
-      f"{GITHUB_API_URL}/repos/{repo}/issues/{pr_number}/comments?per_page=100"
+      f"{base_url}/repos/{repo}/issues/{pr_number}/comments?per_page=100"
   )
   while url:
     resp = session.get(
@@ -928,12 +1064,18 @@ def _find_sticky_comment_id(
 
 
 def _first_review_comment_id(
-    repo: str, pr_number: int, token: str, review_id: int
+    repo: str,
+    pr_number: int,
+    token: str,
+    review_id: int,
+    *,
+    api_url: Optional[str] = None,
 ) -> int:
   if not review_id:
     return 0
+  base_url = _resolve_api_url(api_url)
   comments = _get_pages(
-      f"{GITHUB_API_URL}/repos/{repo}/pulls/{pr_number}/reviews/{review_id}/comments?per_page=100",
+      f"{base_url}/repos/{repo}/pulls/{pr_number}/reviews/{review_id}/comments?per_page=100",
       token,
       f"review {review_id} comments on PR #{pr_number}",
   )

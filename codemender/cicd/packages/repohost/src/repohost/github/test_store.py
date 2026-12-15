@@ -340,6 +340,42 @@ class TestGitHubActionsArtifactStore(unittest.TestCase):
     with self.assertRaises(ArtifactStoreAuthError):
       store.get_finding_sarif("finding_abc")
 
+  def test_api_url_resolves_from_ghes_env_and_explicit_override(self):
+    env_api = {
+        "GITHUB_API_URL": "https://ghes.example.com/api/v3/",
+        "GITHUB_TOKEN": "env-tok",
+    }
+    store_api = GitHubActionsArtifactStore(
+        repo="owner/repo", pr_number=42, env=env_api
+    )
+    self.assertEqual(store_api._api_url, "https://ghes.example.com/api/v3")
+    self.assertEqual(store_api._token, "env-tok")
+
+    # Explicit invalid api_url raises ValueError instead of falling back.
+    with self.assertRaises(ValueError):
+      GitHubActionsArtifactStore(
+          repo="owner/repo", pr_number=42, env=env_api, api_url=" / "
+      )
+
+    store_explicit = GitHubActionsArtifactStore(
+        repo="owner/repo",
+        pr_number=42,
+        token="tok123",
+        env=env_api,
+        api_url="https://custom.example.com/api/v3/",
+    )
+    self.assertEqual(
+        store_explicit._api_url, "https://custom.example.com/api/v3"
+    )
+
+    store_srv = GitHubActionsArtifactStore(
+        repo="owner/repo",
+        pr_number=42,
+        token="tok123",
+        env={"GITHUB_SERVER_URL": "https://ghes.example.com/"},
+    )
+    self.assertEqual(store_srv._api_url, "https://ghes.example.com/api/v3")
+
 
 if __name__ == "__main__":
   unittest.main()
