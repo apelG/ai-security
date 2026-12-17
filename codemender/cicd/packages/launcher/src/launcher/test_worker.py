@@ -673,6 +673,70 @@ class TestWorkerTaskExecution(unittest.TestCase):
         self.assertTrue(receipt.error)
         self.assertFalse(self.work_dir.exists())
 
+  def test_worker_records_models_json_and_registers_artifact_role(self):
+    from launcher import worker as worker_mod
+
+    task_id = "find-models"
+    self.cache.put_manifest(
+        task_id,
+        RunManifest(command="find-diff", task_id=task_id, base_ref="HEAD"),
+    )
+    worker = Worker(self.cache, work_dir=self.work_dir, adapter=self.adapter)
+    with (
+        mock.patch.object(
+            worker_mod.runner_cli, "dispatch", return_value=EXIT_OK
+        ),
+        mock.patch.object(
+            self.adapter,
+            "used_models",
+            return_value=("gemini-4-neon", "gemini-3.8-flash"),
+        ),
+    ):
+      rc = worker.run_task(task_id)
+
+    self.assertEqual(rc, EXIT_OK)
+    receipt = self.cache.get_receipt(task_id)
+    self.assertIn("models", receipt.artifacts)
+    raw = self.cache.get_bytes(receipt.artifacts["models"])
+    parsed = json.loads(raw.decode("utf-8"))
+    self.assertEqual(
+        parsed,
+        {"schema_version": 1, "models": ["gemini-4-neon", "gemini-3.8-flash"]},
+    )
+
+  def test_worker_records_models_on_nonzero_exit_and_ignores_recording_errors(
+      self,
+  ):
+    from launcher import worker as worker_mod
+
+    task_id = "fix-models-err"
+    finding_key = "findings/finding-001.sarif"
+    self.cache.put_bytes(
+        finding_key,
+        json.dumps({"version": "2.1.0", "runs": [{"results": []}]}).encode(
+            "utf-8"
+        ),
+    )
+    self.cache.put_manifest(
+        task_id,
+        RunManifest(command="fix", task_id=task_id, finding_key=finding_key),
+    )
+    worker = Worker(self.cache, work_dir=self.work_dir, adapter=self.adapter)
+
+    # Even if used_models raises, exit code is preserved and task doesn't crash
+    with (
+        mock.patch.object(worker_mod.runner_cli, "dispatch", return_value=3),
+        mock.patch.object(
+            self.adapter, "used_models", side_effect=RuntimeError("cm stats err")
+        ),
+    ):
+      rc = worker.run_task(task_id)
+
+    self.assertEqual(rc, 3)
+    receipt = self.cache.get_receipt(task_id)
+    self.assertEqual(receipt.exit_code, 3)
+    self.assertNotIn("models", receipt.artifacts)
+
 
 if __name__ == "__main__":
   unittest.main()

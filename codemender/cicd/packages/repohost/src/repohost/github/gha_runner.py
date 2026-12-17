@@ -150,6 +150,7 @@ from repohost.workflow import (
     WorkflowConfig,
     create_cloudrun_launcher,
     export_scan_artifacts,
+    report_and_export_model_usage,
     stop_on_signal,
     write_artifact_bytes,
 )
@@ -619,6 +620,12 @@ def run_pr(
     return 1
   finally:
     _export_scan_artifacts(getattr(launcher, "cache", None), resolved_out)
+    report_and_export_model_usage(
+        launcher,
+        resolved_out,
+        host=host,
+        emit_github_annotations=True,
+    )
 
   if outcome.status == FindStatus.ERROR:
     err_detail = outcome.error or "unknown error"
@@ -973,6 +980,12 @@ def run_verify(
   finally:
     _export_verify_artifacts(
         getattr(launcher, "cache", None), finding_id, resolved_out
+    )
+    report_and_export_model_usage(
+        launcher,
+        resolved_out,
+        host=host,
+        emit_github_annotations=True,
     )
 
   if not outcome.ok:

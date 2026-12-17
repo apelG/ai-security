@@ -45,6 +45,7 @@ from collections.abc import Sequence
 import contextlib
 from datetime import datetime
 from datetime import UTC
+import json
 import logging
 from pathlib import Path
 from pathlib import PurePosixPath
@@ -74,8 +75,10 @@ EXIT_SIGTERM = 143
 _GIT_SAFE_DIR_TIMEOUT_SECONDS = 10.0
 _LOG_FORMAT = "%(asctime)s [%(levelname)s] %(message)s"
 _RUNNER_LOG = "runner.log"
+_MODELS_REPORT = "models.json"
 _ARTIFACT_ROLES = {
     _RUNNER_LOG: "log",
+    _MODELS_REPORT: "models",
     ".sarif": "sarif",
     ".md": "report",
     ".diff": "patch",
@@ -329,17 +332,47 @@ class Worker:
       Process exit code returned by `codemender.runner.__main__.dispatch`.
     """
     out_dir = workspace / "out"
+    repo_dir = workspace / "repo"
     with self._capture_runner_log(out_dir / _RUNNER_LOG, manifest.log_level):
-      return runner_cli.dispatch(
-          manifest.command,
-          self._resolve_adapter(),
-          repo=workspace / "repo",
-          base=manifest.base_ref or "HEAD",
-          out=out_dir,
-          finding=finding,
-          diff_workers=manifest.diff_workers,
-          auto_init="--no-init" not in manifest.extra_args,
+      adapter = self._resolve_adapter()
+      try:
+        return runner_cli.dispatch(
+            manifest.command,
+            adapter,
+            repo=repo_dir,
+            base=manifest.base_ref or "HEAD",
+            out=out_dir,
+            finding=finding,
+            diff_workers=manifest.diff_workers,
+            auto_init="--no-init" not in manifest.extra_args,
+        )
+      finally:
+        if manifest.command in ("find-diff", "fix", "verify"):
+          self._record_model_usage(adapter, out_dir, repo_dir)
+
+  def _record_model_usage(
+      self, adapter: CmAdapter, out_dir: Path, repo_dir: Path
+  ) -> None:
+    """Best-effort records actual LLM model(s) used by `cm` to `models.json`."""
+    try:
+      used_models_fn = getattr(adapter, "used_models", None)
+      if not callable(used_models_fn):
+        return
+      models = used_models_fn(cwd=repo_dir.as_posix())
+      if not models:
+        return
+      models_list = [m for m in models if isinstance(m, str) and m]
+      if not models_list:
+        return
+      target = out_dir / _MODELS_REPORT
+      if target.is_symlink():
+        return
+      payload = json.dumps(
+          {"schema_version": 1, "models": models_list}, sort_keys=True
       )
+      target.write_text(payload + "\n", encoding="utf-8")
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+      logger.debug("Best-effort model usage recording skipped: %s", exc)
 
   def _resolve_adapter(self) -> CmAdapter:
     """Returns the cached `CmAdapter` or locates and verifies `cm` on PATH.

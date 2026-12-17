@@ -801,6 +801,27 @@ class TestActionModelInputs(unittest.TestCase):
           for env_key, env_val in expected_env.items():
             self.assertEqual(step["env"].get(env_key), env_val)
 
+        # Verify action outputs and models.json artifact upload
+        outputs = data.get("outputs", {})
+        self.assertEqual(
+            outputs.get("models_used", {}).get("value"),
+            "${{ steps.run.outputs.models_used }}",
+        )
+        self.assertEqual(
+            outputs.get("models_json", {}).get("value"),
+            "${{ steps.run.outputs.models_json }}",
+        )
+        run_step = next(
+            s for s in data["runs"]["steps"] if s.get("name") == "Run CodeMender"
+        )
+        self.assertEqual(run_step.get("id"), "run")
+        upload_step = next(
+            s
+            for s in data["runs"]["steps"]
+            if s.get("name") == "Upload CodeMender report artifacts"
+        )
+        self.assertIn("/models.json", upload_step["with"]["path"])
+
 
 if __name__ == "__main__":
   unittest.main()

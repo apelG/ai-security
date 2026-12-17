@@ -404,8 +404,13 @@ publish all task outputs to `tasks/<task_id>/output/` in `ArtifactCache`:
      or line-ending normalization, preserving `\r\n` and binary diff hunks per
      [Launcher REQ-0004](../launcher/spec.md#req-0004)).
    - Record uploaded files in `receipt.artifacts` using the deterministic role
-     mapping: `runner.log` -> `"log"`, `*.sarif` -> `"sarif"`, `*.md` ->
-     `"report"`, and `*.diff` -> `"patch"`.
+     mapping: `runner.log` -> `"log"`, `models.json` -> `"models"`, `*.sarif`
+     -> `"sarif"`, `*.md` -> `"report"`, and `*.diff` -> `"patch"`.
+   - For `find-diff`, `fix`, and `verify` tasks, `Worker` SHOULD collect the
+     distinct LLM model(s) `cm` actually used (via local `cm` run/stats state)
+     and write a bounded JSON record to `work_dir / "out" / "models.json"` on
+     a strictly best-effort basis; model-usage collection errors MUST NOT fail
+     the task or alter its exit code.
 2. **Active Finding Count Extraction:**
    - When a SARIF artifact (`report.sarif` or `<finding>.sarif`) is present in
      `work_dir / "out"`, parse `runs[0].results` and set `receipt.finding_count`

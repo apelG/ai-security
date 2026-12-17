@@ -2218,5 +2218,160 @@ class TestModelConfig(unittest.TestCase):
     self.assertIn("CM_VERIFY_MODEL", msg)
 
 
+class TestModelUsageReporting(unittest.TestCase):
+  """Tests Zone 1 validation, aggregation, and mismatch reporting for models."""
+
+  def test_parse_task_model_usage_enforces_bounds_and_validation(self):
+    from launcher.base import (
+        _MAX_MODEL_USAGE_BYTES,
+        _MAX_MODELS_PER_TASK,
+        parse_task_model_usage,
+    )
+
+    valid_payload = json.dumps({
+        "schema_version": 1,
+        "models": [
+            "gemini-4-neon",
+            "gemini-3.8-flash",
+            "gemini-4-neon",
+            "::error::bad",
+            "bad\nmodel",
+            123,
+            "",
+        ],
+    }).encode("utf-8")
+    self.assertEqual(
+        parse_task_model_usage(valid_payload),
+        ("gemini-4-neon", "gemini-3.8-flash"),
+    )
+
+    # Oversized payload rejected
+    oversized = b" " * (_MAX_MODEL_USAGE_BYTES + 1)
+    self.assertEqual(parse_task_model_usage(oversized), ())
+
+    # Malformed / wrong shapes rejected
+    for bad in (b"", b"not-json", b"[]", b'{"models": "gemini-4-neon"}', b"\xff"):
+      self.assertEqual(parse_task_model_usage(bad), ())
+
+    # Cardinality capped
+    many = json.dumps(
+        {"models": [f"gemini-model-{i}" for i in range(_MAX_MODELS_PER_TASK + 5)]}
+    ).encode("utf-8")
+    self.assertEqual(len(parse_task_model_usage(many)), _MAX_MODELS_PER_TASK)
+
+  def test_model_usage_report_aggregation_and_mismatch_warnings(self):
+    from launcher.base import ModelUsageReport, TaskModelUsage
+
+    report = ModelUsageReport.from_tasks([
+        TaskModelUsage(
+            task_id="find",
+            mode="find",
+            requested="gemini-4-neon",
+            used=("gemini-4-neon",),
+        ),
+        TaskModelUsage(
+            task_id="fix-finding-001",
+            mode="fix",
+            requested="gemini-4-argon",
+            used=("gemini-4-argon", "gemini-3.8-flash"),
+        ),
+        TaskModelUsage(
+            task_id="verify-finding-001",
+            mode="verify",
+            requested="gemini-4-hydrogen",
+            used=("gemini-3.8-flash",),
+        ),
+    ])
+
+    self.assertTrue(report.has_records)
+    self.assertEqual(
+        report.models_used,
+        ("gemini-4-neon", "gemini-4-argon", "gemini-3.8-flash"),
+    )
+    self.assertIs(report.modes["find"].matched, True)
+    self.assertIs(report.modes["fix"].matched, False)
+    self.assertIs(report.modes["verify"].matched, False)
+
+    full = report.to_dict()
+    self.assertEqual(full["schema_version"], 1)
+    self.assertIn("tasks", full["modes"]["find"])
+    compact = report.to_compact_dict()
+    self.assertNotIn("tasks", compact["modes"]["find"])
+
+    summary = report.format_log_summary()
+    self.assertIn("find=gemini-4-neon (requested: gemini-4-neon)", summary)
+    self.assertIn("fix=gemini-4-argon,gemini-3.8-flash", summary)
+
+    warnings = report.mismatch_warnings()
+    self.assertEqual(len(warnings), 2)
+    self.assertIn("fallback", warnings[0])
+    self.assertIn("gemini-4-hydrogen", warnings[1])
+    self.assertIn("gemini-3.8-flash", warnings[1])
+
+  def test_empty_used_or_unrequested_produces_no_mismatch_warning(self):
+    from launcher.base import ModelUsageReport, TaskModelUsage
+
+    report = ModelUsageReport.from_tasks([
+        TaskModelUsage(
+            task_id="find", mode="find", requested=None, used=("gemini-3.8-flash",)
+        ),
+        TaskModelUsage(
+            task_id="fix-001", mode="fix", requested="gemini-4-neon", used=()
+        ),
+    ])
+    self.assertIsNone(report.modes["find"].matched)
+    self.assertIsNone(report.modes["fix"].matched)
+    self.assertEqual(report.mismatch_warnings(), [])
+
+  def test_launcher_run_worker_records_validated_model_usage(self):
+    from launcher.base import Launcher, LauncherConfig, ModelConfig
+
+    class _StubLauncher(Launcher):
+
+      def _dispatch_worker(
+          self,
+          task_id: str,
+          timeout_seconds: int | None = None,
+          *,
+          model: str | None = None,
+      ) -> int:
+        del task_id, timeout_seconds, model
+        return EXIT_OK
+
+    with tempfile.TemporaryDirectory() as tmp:
+      cache = LocalArtifactCache(Path(tmp) / "cache")
+      launcher = _StubLauncher(
+          cache=cache,
+          config=LauncherConfig(models=ModelConfig(find="gemini-4-neon")),
+      )
+      cache.put_manifest(
+          "find",
+          RunManifest(command="find-diff", task_id="find", base_ref="HEAD"),
+      )
+      cache.put_bytes(
+          "tasks/find/output/models.json",
+          json.dumps({"schema_version": 1, "models": ["gemini-4-neon"]}).encode(
+              "utf-8"
+          ),
+      )
+      cache.put_receipt(
+          "find",
+          ExecutionReceipt(
+              status="SUCCESS",
+              exit_code=EXIT_OK,
+              command="find-diff",
+              task_id="find",
+              started_at="2026-10-30T00:00:00Z",
+              completed_at="2026-10-30T00:00:01Z",
+              artifacts={"models": "tasks/find/output/models.json"},
+          ),
+      )
+      launcher.run_worker("find")
+      report = launcher.model_usage_report()
+      self.assertEqual(report.models_used, ("gemini-4-neon",))
+      self.assertEqual(report.modes["find"].requested, "gemini-4-neon")
+      self.assertIs(report.modes["find"].matched, True)
+
+
 if __name__ == "__main__":
   unittest.main()

@@ -142,6 +142,18 @@ inputs:
     required: false
     default: ''
 
+outputs:
+  models_used:
+    description: >-
+      Comma-separated list of distinct LLM model(s) actually used by CodeMender
+      during this run (empty if unavailable).
+    value: ${{ steps.run.outputs.models_used }}
+  models_json:
+    description: >-
+      Compact JSON summary of requested vs. actual LLM model(s) used per mode
+      (`find`, `fix`, `verify`).
+    value: ${{ steps.run.outputs.models_json }}
+
 runs:
   using: composite
   steps:
@@ -295,6 +307,7 @@ runs:
         echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
 
     - name: Run CodeMender
+      id: run
       if: steps.preflight.outputs.should_run == 'true'
       shell: bash
       env:
@@ -326,6 +339,7 @@ runs:
         path: |
           ${{ runner.temp }}/codemender-out-${{ github.run_id }}-${{ github.run_attempt }}/report.sarif
           ${{ runner.temp }}/codemender-out-${{ github.run_id }}-${{ github.run_attempt }}/report.md
+          ${{ runner.temp }}/codemender-out-${{ github.run_id }}-${{ github.run_attempt }}/models.json
           ${{ runner.temp }}/codemender-out-${{ github.run_id }}-${{ github.run_attempt }}/findings/*.sarif
           ${{ runner.temp }}/codemender-out-${{ github.run_id }}-${{ github.run_attempt }}/fixes/*.diff
           ${{ runner.temp }}/codemender-out-${{ github.run_id }}-${{ github.run_attempt }}/verified/*.sarif

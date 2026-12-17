@@ -873,6 +873,88 @@ class TestSharedWorkflowCompositionHelpers(unittest.TestCase):
     with self.assertRaises(TypeError):
       wf_mod.stop_on_signal(object())  # type: ignore[call-arg]
 
+  def test_report_and_export_model_usage_writes_artifact_logs_and_outputs(
+      self,
+  ) -> None:
+    import io
+    import json
+    from unittest import mock
+    from launcher.base import ModelUsageReport, TaskModelUsage
+
+    class _StubHost:
+
+      def __init__(self) -> None:
+        self.emitted_outputs: dict[str, str] = {}
+
+      def emit_ci_outputs(self, outputs) -> None:
+        self.emitted_outputs.update(outputs)
+
+    report = ModelUsageReport.from_tasks([
+        TaskModelUsage(
+            task_id="find",
+            mode="find",
+            requested="gemini-4-neon",
+            used=("gemini-3.8-flash",),
+        ),
+        TaskModelUsage(
+            task_id="fix-finding-001",
+            mode="fix",
+            requested="gemini-3.8-flash",
+            used=("gemini-3.8-flash",),
+        ),
+    ])
+    fake_launcher = mock.MagicMock()
+    fake_launcher.model_usage_report.return_value = report
+    host = _StubHost()
+
+    with tempfile.TemporaryDirectory() as tmp:
+      root = Path(tmp)
+      out_dir = root / "out"
+      stdout_buf = io.StringIO()
+      with (
+          mock.patch("sys.stdout", stdout_buf),
+          self.assertLogs(wf_mod.logger, level="INFO") as cm_logs,
+      ):
+        result = wf_mod.report_and_export_model_usage(
+            fake_launcher,
+            out_dir,
+            host=host,
+            emit_github_annotations=True,
+        )
+
+      self.assertIs(result, report)
+      models_file = out_dir / "models.json"
+      self.assertTrue(models_file.is_file())
+      exported = json.loads(models_file.read_text(encoding="utf-8"))
+      self.assertEqual(exported["schema_version"], 1)
+      self.assertEqual(exported["models_used"], ["gemini-3.8-flash"])
+      self.assertIs(exported["modes"]["find"]["matched"], False)
+      self.assertIs(exported["modes"]["fix"]["matched"], True)
+
+      # Warning logged and emitted as GitHub annotation
+      self.assertIn("::warning::Requested model 'gemini-4-neon'", stdout_buf.getvalue())
+      self.assertTrue(any("CodeMender LLM model usage:" in line for line in cm_logs.output))
+
+      # CI outputs emitted
+      self.assertEqual(host.emitted_outputs["models_used"], "gemini-3.8-flash")
+      compact = json.loads(host.emitted_outputs["models_json"])
+      self.assertNotIn("tasks", compact["modes"]["find"])
+
+      # Symlinked out_dir is refused safely without raising
+      outside = root / "outside"
+      outside.mkdir()
+      sym_out = root / "sym_out"
+      sym_out.symlink_to(outside)
+      wf_mod.report_and_export_model_usage(fake_launcher, sym_out)
+      self.assertFalse((outside / "models.json").exists())
+
+      # Host output failure is swallowed (best-effort)
+      failing_host = mock.MagicMock()
+      failing_host.emit_ci_outputs.side_effect = RuntimeError("disk full")
+      wf_mod.report_and_export_model_usage(
+          fake_launcher, out_dir, host=failing_host
+      )
+
 
 if __name__ == "__main__":
   unittest.main()

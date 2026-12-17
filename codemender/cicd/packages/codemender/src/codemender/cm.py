@@ -134,6 +134,90 @@ def validate_optional_model(
   return value
 
 
+MAX_USED_MODELS = 16
+
+
+def _collect_valid_model(
+    candidate: Any,
+    seen: set[str],
+    collected: List[str],
+    *,
+    limit: int = MAX_USED_MODELS,
+) -> None:
+  """Appends `candidate` to `collected` if it is a new valid model name."""
+  if len(collected) >= limit or not isinstance(candidate, str):
+    return
+  model = candidate.strip()
+  if not model or model in seen or not is_valid_model(model):
+    return
+  seen.add(model)
+  collected.append(model)
+
+
+def parse_used_models_from_runs(
+    raw_json: str, *, limit: int = MAX_USED_MODELS
+) -> Tuple[str, ...]:
+  """Extracts validated `effective_model` names from `cm report --runs -f json`.
+
+  Malformed JSON, unexpected shapes, and invalid model names are ignored.
+  """
+  if not raw_json or not raw_json.strip():
+    return ()
+  try:
+    parsed = json.loads(raw_json)
+  except (json.JSONDecodeError, TypeError, ValueError):
+    return ()
+  if not isinstance(parsed, list):
+    return ()
+  seen: set[str] = set()
+  collected: List[str] = []
+  for item in parsed:
+    if isinstance(item, Mapping):
+      _collect_valid_model(
+          item.get("effective_model"), seen, collected, limit=limit
+      )
+      if len(collected) >= limit:
+        break
+  return tuple(collected)
+
+
+def parse_used_models_from_stats(
+    raw_json: str, *, limit: int = MAX_USED_MODELS
+) -> Tuple[str, ...]:
+  """Extracts validated model names from `cm stats --json` output.
+
+  Reads top-level `models` as well as per-bucket `model`/`models` entries.
+  Malformed JSON, unexpected shapes, and invalid model names are ignored.
+  """
+  if not raw_json or not raw_json.strip():
+    return ()
+  try:
+    parsed = json.loads(raw_json)
+  except (json.JSONDecodeError, TypeError, ValueError):
+    return ()
+  if not isinstance(parsed, Mapping):
+    return ()
+  seen: set[str] = set()
+  collected: List[str] = []
+  top_models = parsed.get("models")
+  if isinstance(top_models, list):
+    for item in top_models:
+      _collect_valid_model(item, seen, collected, limit=limit)
+  buckets = parsed.get("buckets")
+  if isinstance(buckets, list):
+    for bucket in buckets:
+      if not isinstance(bucket, Mapping):
+        continue
+      _collect_valid_model(bucket.get("model"), seen, collected, limit=limit)
+      bucket_models = bucket.get("models")
+      if isinstance(bucket_models, list):
+        for item in bucket_models:
+          _collect_valid_model(item, seen, collected, limit=limit)
+      if len(collected) >= limit:
+        break
+  return tuple(collected)
+
+
 def _user_config_path(env: Mapping[str, str]) -> Optional[Path]:
   """Returns the `cm` user `config.yaml` path for `CM_HOME` or `HOME`."""
   cm_home = (env.get("CM_HOME") or "").strip()
@@ -660,6 +744,50 @@ class CmAdapter:
       logger.error("Finding %s is not in cm's database.", finding_id)
       return None
     return findings[finding_id]
+
+  # Governing: docs/openspec/specs/tech/components/worker/spec.md#req-0006
+  # Governing: docs/openspec/specs/tech/components/timeouts/spec.md#req-0001
+  def used_models(
+      self,
+      *,
+      cwd: Optional[str] = None,
+      timeout_sec: float = _timeouts.CM_REPORT_TIMEOUT_SEC,
+  ) -> Tuple[str, ...]:
+    """Best-effort collects distinct LLM model(s) `cm` actually used.
+
+    Queries `cm report --runs --format json` (effective_model from SQLite
+    runs table) and `cm stats --json` (all models from local session logs,
+    including model-fallback retries). Both commands read only local state.
+    Never raises; returns `()` if neither command succeeds or reports models.
+    """
+    seen: set[str] = set()
+    collected: List[str] = []
+
+    try:
+      runs_res = self.run(
+          ["report", "--runs", "--format", "json"],
+          cwd=cwd,
+          timeout_sec=timeout_sec,
+      )
+      if runs_res.ok and runs_res.stdout:
+        for model in parse_used_models_from_runs(runs_res.stdout):
+          _collect_valid_model(model, seen, collected)
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+      logger.debug("Best-effort 'cm report --runs' failed: %s", exc)
+
+    try:
+      stats_res = self.run(
+          ["stats", "--json"],
+          cwd=cwd,
+          timeout_sec=timeout_sec,
+      )
+      if stats_res.ok and stats_res.stdout:
+        for model in parse_used_models_from_stats(stats_res.stdout):
+          _collect_valid_model(model, seen, collected)
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+      logger.debug("Best-effort 'cm stats --json' failed: %s", exc)
+
+    return tuple(collected)
 
 
 def _normalise_version(raw: Optional[str]) -> Optional[str]:

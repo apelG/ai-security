@@ -266,7 +266,13 @@ class TestCodemenderTemplateHeaderAndScan(unittest.TestCase):
             "access": "developer",
             "when": "always",
             "expire_in": "7 days",
-            "paths": ["report.sarif", "report.md", "findings/", "fixes/"],
+            "paths": [
+                "report.sarif",
+                "report.md",
+                "models.json",
+                "findings/",
+                "fixes/",
+            ],
             "reports": {"sarif": "report.sarif"},
         },
     )
@@ -327,7 +333,7 @@ class TestCodemenderVerifyJob(unittest.TestCase):
             "access": "developer",
             "when": "always",
             "expire_in": "7 days",
-            "paths": ["verified/"],
+            "paths": ["models.json", "verified/"],
         },
     )
 

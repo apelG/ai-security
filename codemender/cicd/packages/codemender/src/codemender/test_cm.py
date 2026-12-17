@@ -746,5 +746,79 @@ class TestModelValidation(unittest.TestCase):
           validate_optional_model(bad, var_name="CM_FIND_MODEL")
 
 
+class TestModelUsageParsing(unittest.TestCase):
+  """Tests best-effort model usage extraction from `cm` CLI JSON outputs."""
+
+  def test_parse_used_models_from_runs_extracts_and_validates(self):
+    from codemender.cm import parse_used_models_from_runs
+
+    raw = json.dumps([
+        {"run_id": "1", "effective_model": "gemini-4-neon"},
+        {"run_id": "2", "effective_model": "gemini-3.8-flash"},
+        {"run_id": "3", "effective_model": "gemini-4-neon"},
+        {"run_id": "4", "effective_model": "::error::injected\n"},
+        {"run_id": "5", "effective_model": ""},
+        {"run_id": "6"},
+        "not-a-dict",
+    ])
+    self.assertEqual(
+        parse_used_models_from_runs(raw),
+        ("gemini-4-neon", "gemini-3.8-flash"),
+    )
+    self.assertEqual(parse_used_models_from_runs("not json"), ())
+    self.assertEqual(parse_used_models_from_runs("{}"), ())
+    self.assertEqual(parse_used_models_from_runs(""), ())
+
+  def test_parse_used_models_from_stats_extracts_top_and_bucket_models(self):
+    from codemender.cm import parse_used_models_from_stats
+
+    raw = json.dumps({
+        "models": ["gemini-4-argon", "bad model!", "gemini-3.8-flash"],
+        "buckets": [
+            {"label": "fix", "model": "gemini-4-neon"},
+            {"label": "verify", "models": ["gemini-3.8-flash", "-invalid"]},
+        ],
+    })
+    self.assertEqual(
+        parse_used_models_from_stats(raw),
+        ("gemini-4-argon", "gemini-3.8-flash", "gemini-4-neon"),
+    )
+    self.assertEqual(parse_used_models_from_stats("[]"), ())
+    self.assertEqual(parse_used_models_from_stats("not json"), ())
+
+  def test_cm_adapter_used_models_merges_and_is_best_effort(self):
+    from unittest import mock
+    from codemender.cm import CmResult, TokenUsage
+
+    adapter = CmAdapter("/fake/cm")
+    runs_out = json.dumps([{"effective_model": "gemini-4-neon"}])
+    stats_out = json.dumps(
+        {"models": ["gemini-4-neon", "gemini-3.8-flash"]}
+    )
+    with mock.patch.object(
+        adapter,
+        "run",
+        side_effect=[
+            CmResult(("cm",), 0, runs_out, "", TokenUsage()),
+            CmResult(("cm",), 0, stats_out, "", TokenUsage()),
+        ],
+    ):
+      self.assertEqual(
+          adapter.used_models(cwd="/tmp"),
+          ("gemini-4-neon", "gemini-3.8-flash"),
+      )
+
+    # Best-effort: exceptions or non-zero exits never raise
+    with mock.patch.object(
+        adapter,
+        "run",
+        side_effect=[
+            RuntimeError("boom"),
+            CmResult(("cm",), 1, "", "unknown command", TokenUsage()),
+        ],
+    ):
+      self.assertEqual(adapter.used_models(cwd="/tmp"), ())
+
+
 if __name__ == "__main__":
   unittest.main()

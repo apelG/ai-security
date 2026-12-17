@@ -46,10 +46,12 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import Any
 
 import attrs
+from codemender.cm import is_valid_model
 from codemender.cm import validate_optional_model
 from codemender.runner import exit_codes
 from codemender.runner.commands.find_diff import MAX_DIFF_WORKERS
@@ -87,6 +89,15 @@ _COMMIT_SHA_KEY = "shared/commit.sha"
 _SNAPSHOT_META_KEY = "shared/snapshot.meta"
 _SCAN_META_KEY = "shared/scan-meta.json"
 _MAX_ARTIFACT_BYTES = 10 * 1024 * 1024
+_MAX_MODEL_USAGE_BYTES = 16 * 1024
+_MAX_MODELS_PER_TASK = 16
+_MODE_ORDER = ("find", "fix", "verify")
+_MODE_BY_COMMAND = {
+    "find-diff": "find",
+    "find": "find",
+    "fix": "fix",
+    "verify": "verify",
+}
 
 
 class LauncherError(Exception):
@@ -221,6 +232,187 @@ class ModelConfig:
     return cls(default=default, find=find, fix=fix, verify=verify)
 
 
+def parse_task_model_usage(raw_bytes: bytes) -> tuple[str, ...]:
+  """Validates untrusted Zone 2 `models.json` bytes and returns model names.
+
+  Enforces size bounds, strict JSON object shape, `is_valid_model()` filtering,
+  deduplication, and cardinality limits. Never raises and never echoes raw
+  untrusted strings.
+  """
+  if (
+      not isinstance(raw_bytes, (bytes, bytearray))
+      or not raw_bytes
+      or len(raw_bytes) > _MAX_MODEL_USAGE_BYTES
+  ):
+    return ()
+  try:
+    parsed = json.loads(raw_bytes.decode("utf-8"))
+  except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError):
+    return ()
+  if not isinstance(parsed, Mapping):
+    return ()
+  raw_models = parsed.get("models")
+  if not isinstance(raw_models, list):
+    return ()
+  seen: set[str] = set()
+  collected: list[str] = []
+  for item in raw_models:
+    if len(collected) >= _MAX_MODELS_PER_TASK:
+      break
+    if not isinstance(item, str):
+      continue
+    model = item.strip()
+    if not model or model in seen or not is_valid_model(model):
+      continue
+    seen.add(model)
+    collected.append(model)
+  return tuple(collected)
+
+
+@attrs.define(frozen=True)
+class TaskModelUsage:
+  """Validated requested vs. actual model usage for a single worker task."""
+
+  task_id: str
+  mode: str
+  requested: str | None = None
+  used: tuple[str, ...] = ()
+
+  def to_dict(self) -> dict[str, Any]:
+    return {
+        "task_id": self.task_id,
+        "requested": self.requested,
+        "used": list(self.used),
+    }
+
+
+@attrs.define(frozen=True)
+class ModeModelUsage:
+  """Aggregated requested vs. actual model usage for one mode (`find`/`fix`/`verify`)."""
+
+  requested: str | None = None
+  used: tuple[str, ...] = ()
+  matched: bool | None = None
+  tasks: tuple[TaskModelUsage, ...] = ()
+
+  def to_dict(self, *, include_tasks: bool = True) -> dict[str, Any]:
+    data: dict[str, Any] = {
+        "requested": self.requested,
+        "used": list(self.used),
+        "matched": self.matched,
+    }
+    if include_tasks:
+      data["tasks"] = [t.to_dict() for t in self.tasks]
+    return data
+
+
+@attrs.define(frozen=True)
+class ModelUsageReport:
+  """Aggregated Zone 1 model usage report across all executed modes."""
+
+  modes: dict[str, ModeModelUsage] = attrs.field(factory=dict, hash=False)
+  models_used: tuple[str, ...] = ()
+
+  @classmethod
+  def from_tasks(cls, tasks: Sequence[TaskModelUsage]) -> ModelUsageReport:
+    """Aggregates per-task model usage records into a deterministic report."""
+    grouped: dict[str, list[TaskModelUsage]] = {}
+    for task in tasks:
+      grouped.setdefault(task.mode, []).append(task)
+
+    ordered_modes = [m for m in _MODE_ORDER if m in grouped] + sorted(
+        m for m in grouped if m not in _MODE_ORDER
+    )
+
+    modes: dict[str, ModeModelUsage] = {}
+    all_used_seen: set[str] = set()
+    all_used: list[str] = []
+
+    for mode in ordered_modes:
+      mode_tasks = tuple(grouped[mode])
+      requested = next(
+          (t.requested for t in mode_tasks if t.requested is not None), None
+      )
+      mode_used_seen: set[str] = set()
+      mode_used: list[str] = []
+      for t in mode_tasks:
+        for m in t.used:
+          if m not in mode_used_seen:
+            mode_used_seen.add(m)
+            mode_used.append(m)
+          if m not in all_used_seen:
+            all_used_seen.add(m)
+            all_used.append(m)
+      used_tuple = tuple(mode_used)
+      if requested is None or not used_tuple:
+        matched: bool | None = None
+      else:
+        matched = used_tuple == (requested,)
+      modes[mode] = ModeModelUsage(
+          requested=requested,
+          used=used_tuple,
+          matched=matched,
+          tasks=mode_tasks,
+      )
+
+    return cls(modes=modes, models_used=tuple(all_used))
+
+  @property
+  def has_records(self) -> bool:
+    return bool(self.modes)
+
+  def to_dict(self) -> dict[str, Any]:
+    """Full `models.json` artifact representation (includes per-task details)."""
+    return {
+        "schema_version": 1,
+        "modes": {
+            mode: usage.to_dict(include_tasks=True)
+            for mode, usage in self.modes.items()
+        },
+        "models_used": list(self.models_used),
+    }
+
+  def to_compact_dict(self) -> dict[str, Any]:
+    """Compact mode-level representation suitable for CI step/job outputs."""
+    return {
+        "schema_version": 1,
+        "modes": {
+            mode: usage.to_dict(include_tasks=False)
+            for mode, usage in self.modes.items()
+        },
+        "models_used": list(self.models_used),
+    }
+
+  def format_log_summary(self) -> str:
+    """Returns a concise single-line summary for CI run logs."""
+    if not self.modes:
+      return ""
+    parts: list[str] = []
+    for mode, usage in self.modes.items():
+      used_str = ",".join(usage.used) if usage.used else "unreported"
+      req_str = usage.requested if usage.requested is not None else "default"
+      parts.append(f"{mode}={used_str} (requested: {req_str})")
+    return "CodeMender LLM model usage: " + "; ".join(parts)
+
+  def mismatch_warnings(self) -> list[str]:
+    """Returns warning messages for modes where actual models differed from requested."""
+    warnings: list[str] = []
+    for mode, usage in self.modes.items():
+      if usage.matched is False and usage.requested is not None and usage.used:
+        used_str = ", ".join(usage.used)
+        if usage.requested in usage.used:
+          warnings.append(
+              f"Requested model {usage.requested!r} for {mode}, but cm used:"
+              f" {used_str} (model fallback or override occurred)."
+          )
+        else:
+          warnings.append(
+              f"Requested model {usage.requested!r} for {mode}, but cm actually"
+              f" used: {used_str}."
+          )
+    return warnings
+
+
 @attrs.define(frozen=True)
 class LauncherConfig:
   """Centralized execution limits, timeouts, and model defaults for Launcher."""
@@ -292,6 +484,8 @@ class FindOutcome:
   sarif_report: dict[str, Any]
   receipt: ExecutionReceipt
   log: str = ""
+  requested_model: str | None = None
+  models_used: tuple[str, ...] = ()
 
   @property
   def ok(self) -> bool:
@@ -310,6 +504,8 @@ class FixOutcome:
   receipt: ExecutionReceipt
   log: str = ""
   error: str = ""
+  requested_model: str | None = None
+  models_used: tuple[str, ...] = ()
 
   @property
   def ok(self) -> bool:
@@ -332,6 +528,8 @@ class VerifyOutcome:
   dismiss_reason: str = ""
   log: str = ""
   error: str = ""
+  requested_model: str | None = None
+  models_used: tuple[str, ...] = ()
 
   @property
   def ok(self) -> bool:
@@ -502,6 +700,9 @@ class Launcher(abc.ABC):
           )
       )
     self.config: LauncherConfig = effective_config or LauncherConfig()
+    self._model_usage_lock = threading.Lock()
+    self._task_model_usage: list[TaskModelUsage] = []
+    self._task_model_usage_by_id: dict[str, TaskModelUsage] = {}
 
   # Governing: docs/openspec/specs/tech/components/timeouts/spec.md#req-0002
   def _resolve_timeout(
@@ -726,7 +927,68 @@ class Launcher(abc.ABC):
     if receipt.exit_code != 0 and not is_clean_no_fix:
       _spill_runner_log(cache, task_id)
 
+    self._record_task_model_usage(
+        cache, task_id, receipt.command or command, model, receipt
+    )
+
     return receipt
+
+  def _record_task_model_usage(
+      self,
+      cache: ArtifactCache,
+      task_id: str,
+      command: str,
+      requested_model: str | None,
+      receipt: ExecutionReceipt,
+  ) -> None:
+    """Best-effort reads and validates untrusted Zone 2 `models.json`."""
+    try:
+      mode = _MODE_BY_COMMAND.get(command)
+      if mode is None:
+        return
+      models_key = ""
+      if receipt.artifacts and isinstance(receipt.artifacts, Mapping):
+        models_key = str(receipt.artifacts.get("models") or "")
+      if not models_key:
+        models_key = f"tasks/{task_id}/output/models.json"
+      used: tuple[str, ...] = ()
+      try:
+        raw = cache.get_bytes(models_key)
+        used = parse_task_model_usage(raw)
+        if raw and not used:
+          logger.debug(
+              "Ignored malformed or empty models.json for task %s.", task_id
+          )
+      except ArtifactNotFoundError:
+        pass
+      except (ArtifactCacheError, OSError, ValueError) as exc:
+        logger.debug(
+            "Could not read models.json for task %s: %s", task_id, exc
+        )
+      entry = TaskModelUsage(
+          task_id=task_id,
+          mode=mode,
+          requested=requested_model,
+          used=used,
+      )
+      with self._model_usage_lock:
+        self._task_model_usage.append(entry)
+        self._task_model_usage_by_id[task_id] = entry
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+      logger.debug(
+          "Best-effort model usage tracking failed for %s: %s", task_id, exc
+      )
+
+  def _get_task_model_usage(self, task_id: str) -> TaskModelUsage | None:
+    """Returns the latest recorded `TaskModelUsage` for `task_id`, if any."""
+    with self._model_usage_lock:
+      return self._task_model_usage_by_id.get(task_id)
+
+  def model_usage_report(self) -> ModelUsageReport:
+    """Returns the aggregated Zone 1 `ModelUsageReport` for this launcher."""
+    with self._model_usage_lock:
+      snapshot = list(self._task_model_usage)
+    return ModelUsageReport.from_tasks(snapshot)
 
   @abc.abstractmethod
   def _dispatch_worker(
@@ -853,12 +1115,19 @@ class Launcher(abc.ABC):
     )
     cache.put_scan_meta(scan_meta)
 
+    task_usage = self._get_task_model_usage(task_id)
     return FindOutcome(
         scan_meta=scan_meta,
         finding_ids=finding_ids,
         sarif_report=sarif_doc.data,
         receipt=receipt,
         log=log_text,
+        requested_model=(
+            task_usage.requested
+            if task_usage is not None
+            else self.config.models.for_command("find-diff")
+        ),
+        models_used=task_usage.used if task_usage is not None else (),
     )
 
   def _resolve_selection(
@@ -1016,12 +1285,19 @@ class Launcher(abc.ABC):
       except ArtifactNotFoundError:
         pass
 
+      task_usage = self._get_task_model_usage(task_id)
       yield FixOutcome(
           finding_id=fid,
           diff=diff_text,
           receipt=receipt,
           log=log_text,
           error=error_msg,
+          requested_model=(
+              task_usage.requested
+              if task_usage is not None
+              else self.config.models.for_command("fix")
+          ),
+          models_used=task_usage.used if task_usage is not None else (),
       )
 
   # Governing: docs/openspec/specs/tech/components/launcher/spec.md#req-0005
@@ -1187,6 +1463,7 @@ class Launcher(abc.ABC):
       except ArtifactNotFoundError:
         pass
 
+      task_usage = self._get_task_model_usage(task_id)
       yield VerifyOutcome(
           finding_id=fid,
           status=status,
@@ -1195,6 +1472,12 @@ class Launcher(abc.ABC):
           dismiss_reason=dismiss_reason,
           log=log_text,
           error=error_msg,
+          requested_model=(
+              task_usage.requested
+              if task_usage is not None
+              else self.config.models.for_command("verify")
+          ),
+          models_used=task_usage.used if task_usage is not None else (),
       )
 
   def run(

@@ -118,7 +118,14 @@ def run_find(
   finally:
     # Resolve top-level workspace symlinks (such as /var -> /private/var) so the
     # symlink guard only rejects symlinks inside the checked-out repository.
-    workflow.export_scan_artifacts(scan_cache, workspace_dir.resolve())
+    resolved_workspace = workspace_dir.resolve()
+    workflow.export_scan_artifacts(scan_cache, resolved_workspace)
+    workflow.report_and_export_model_usage(
+        launcher,
+        resolved_workspace,
+        host=host,
+        emit_github_annotations=False,
+    )
 
   return _evaluate_find_exit_code(config, outcome)
 

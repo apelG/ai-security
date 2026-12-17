@@ -57,6 +57,7 @@ from launcher.base import (
     Launcher,
     LauncherConfig,
     ModelConfig,
+    ModelUsageReport,
     VerifyOutcome,
 )
 from launcher.cache import (
@@ -2293,6 +2294,71 @@ def export_scan_artifacts(
         f"fixes/{finding_id}.diff",
         skip_blank=True,
     )
+
+
+# Governing: docs/openspec/specs/tech/components/repohost/spec.md#req-0005
+# Governing: docs/openspec/specs/tech/components/launcher/spec.md#req-0007
+def report_and_export_model_usage(
+    launcher: Any,
+    out_dir: str | Path | None,
+    *,
+    host: RepoHost | None = None,
+    emit_github_annotations: bool = False,
+) -> ModelUsageReport | None:
+  """Best-effort logs, exports `models.json`, and emits CI model outputs.
+
+  Never raises and never alters workflow exit codes.
+  """
+  try:
+    report_fn = getattr(launcher, "model_usage_report", None)
+    if not callable(report_fn):
+      return None
+    report = report_fn()
+    if not isinstance(report, ModelUsageReport) or not report.has_records:
+      return None
+
+    summary = report.format_log_summary()
+    if summary:
+      logger.info("%s", summary)
+    for warning in report.mismatch_warnings():
+      logger.warning("%s", warning)
+      if emit_github_annotations:
+        print(f"::warning::{warning}")
+
+    if out_dir and str(out_dir).strip():
+      out_root = Path(out_dir).expanduser()
+      if out_root.is_symlink():
+        logger.warning(
+            "Refusing symlinked artifact output directory for models.json: %s",
+            out_root,
+        )
+      else:
+        try:
+          out_root.mkdir(parents=True, exist_ok=True)
+          payload = (
+              json.dumps(report.to_dict(), indent=2, sort_keys=True) + "\n"
+          ).encode("utf-8")
+          write_artifact_bytes(out_root, "models.json", payload)
+        except (OSError, ValueError) as exc:
+          logger.warning("Could not export models.json: %s", exc)
+
+    if host is not None:
+      try:
+        models_used = ",".join(report.models_used)
+        models_json = json.dumps(
+            report.to_compact_dict(), separators=(",", ":"), sort_keys=True
+        )
+        host.emit_ci_outputs({
+            "models_used": models_used,
+            "models_json": models_json,
+        })
+      except Exception as exc:  # pylint: disable=broad-exception-caught
+        logger.warning("Could not emit model usage CI outputs: %s", exc)
+
+    return report
+  except Exception as exc:  # pylint: disable=broad-exception-caught
+    logger.debug("Best-effort model usage reporting skipped: %s", exc)
+    return None
 
 
 # Governing: docs/openspec/specs/tech/components/repohost/spec.md#req-0006
