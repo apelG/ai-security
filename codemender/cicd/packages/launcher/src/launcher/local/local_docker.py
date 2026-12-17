@@ -54,6 +54,7 @@ from typing import BinaryIO, ContextManager, List, Optional, Sequence, Set
 import urllib.parse
 import uuid
 
+from codemender.cm import validate_optional_model
 from codemender.cm import validate_optional_team_id
 from launcher import timeouts as _timeouts
 from launcher.base import (
@@ -237,6 +238,8 @@ class LocalDockerLauncher(Launcher):
       task_id: str,
       cache_uri: str,
       container_name: Optional[str] = None,
+      *,
+      model: Optional[str] = None,
   ) -> List[str]:
     """Builds the `docker run` argv for running cm-worker.
 
@@ -244,10 +247,15 @@ class LocalDockerLauncher(Launcher):
       task_id: Unique task identifier.
       cache_uri: ArtifactCache URI (e.g. file:///cache).
       container_name: Optional `--name` for the container.
+      model: Optional validated `CM_MODEL` override for this task.
 
     Returns:
       Complete `docker run` command list for cm-worker.
+
+    Raises:
+      ValueError: If `model` is not `None` and fails model-name validation.
     """
+    validated_model = validate_optional_model(model)
     host_cache_dir = self._resolve_local_cache_dir()
 
     cmd: List[str] = [
@@ -278,6 +286,8 @@ class LocalDockerLauncher(Launcher):
       cmd.extend(["-e", f"GOOGLE_CLOUD_PROJECT={self.gcp_project}"])
     if self.team_id is not None:
       cmd.extend(["-e", f"CM_TEAM_ID={self.team_id}"])
+    if validated_model is not None:
+      cmd.extend(["-e", f"CM_MODEL={validated_model}"])
 
     # Entrypoint override before the image
     cmd.extend(["--entrypoint", "cm-worker", self.image])
@@ -294,6 +304,8 @@ class LocalDockerLauncher(Launcher):
       self,
       task_id: str,
       timeout_seconds: Optional[int] = None,
+      *,
+      model: Optional[str] = None,
   ) -> int:
     with self._running_lock:
       if self._stopped:
@@ -304,7 +316,7 @@ class LocalDockerLauncher(Launcher):
     )
     name = _worker_container_name(task_id)
     argv = self.build_worker_command(
-        task_id, "file:///cache", container_name=name
+        task_id, "file:///cache", container_name=name, model=model
     )
 
     with self._running_lock:

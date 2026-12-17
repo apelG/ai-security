@@ -56,6 +56,7 @@ from launcher.base import (
     FixOutcome,
     Launcher,
     LauncherConfig,
+    ModelConfig,
     VerifyOutcome,
 )
 from launcher.cache import (
@@ -2151,12 +2152,14 @@ def create_cloudrun_launcher(
     log_level: str = "info",
     max_parallel: int = DEFAULT_MAX_PARALLEL,
     team_id: str | None = None,
+    models: ModelConfig | None = None,
 ) -> Launcher:
   """Builds a `CloudRunLauncher` backed by `cache` with lazy SDK imports.
 
   `team_id` is the caller's `CM_TEAM_ID` to set on each execution: `None`
   forwards nothing, and `""` forwards an empty value, which removes the
-  identifier.
+  identifier. `models` configures optional per-mode and global `CM_MODEL`
+  overrides resolved per task.
   """
   # Lazy-import Cloud Run SDK so local Docker mode works without [cloudrun].
   from launcher.cloudrun import (  # pylint: disable=g-import-not-at-top
@@ -2177,7 +2180,10 @@ def create_cloudrun_launcher(
       client=client,
       log_level=log_level,
       cache=cache,
-      config=LauncherConfig(max_parallel=max_parallel),
+      config=LauncherConfig(
+          max_parallel=max_parallel,
+          models=models if models is not None else ModelConfig(),
+      ),
   )
 
 

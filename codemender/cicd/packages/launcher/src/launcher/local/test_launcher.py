@@ -65,6 +65,7 @@ class TestLocalDockerLauncher(unittest.TestCase):
 
   _ALLOWED_ENV_KEYS = frozenset({
       "CM_TEAM_ID",
+      "CM_MODEL",
       "GIT_CONFIG_COUNT",
       "GIT_CONFIG_KEY_0",
       "GIT_CONFIG_VALUE_0",
@@ -173,6 +174,88 @@ class TestLocalDockerLauncher(unittest.TestCase):
     # Invalid non-empty team_id fails fast instead of silently falling back
     with self.assertRaises(ValueError):
       LocalDockerLauncher(image="img:sha", team_id="invalid team!")
+
+  def test_build_worker_command_forwards_validated_model(self):
+    from launcher.base import ModelConfig
+    from launcher.cache import LocalArtifactCache
+
+    with tempfile.TemporaryDirectory() as tmp:
+      launcher = LocalDockerLauncher(
+          image="img:sha", cache=LocalArtifactCache(tmp)
+      )
+      unset_argv = launcher.build_worker_command("find", "file:///cache")
+      self.assertFalse(any("CM_MODEL" in tok for tok in unset_argv))
+
+      set_argv = launcher.build_worker_command(
+          "find", "file:///cache", model="gemini-4-neon"
+      )
+      self.assertIn("CM_MODEL=gemini-4-neon", set_argv)
+      self.assert_no_host_env_or_escalation(set_argv)
+
+      with self.assertRaises(ValueError):
+        launcher.build_worker_command(
+            "find", "file:///cache", model="bad model!"
+        )
+
+  @patch("launcher.local.local_docker.subprocess.run")
+  def test_run_worker_dispatches_per_mode_model_in_docker_argv(self, mock_run):
+    from launcher.base import LauncherConfig, ModelConfig
+    from launcher.cache import LocalArtifactCache, RunManifest
+
+    mock_run.return_value = MagicMock(returncode=0)
+    with tempfile.TemporaryDirectory() as tmp:
+      cache = LocalArtifactCache(tmp)
+      models = ModelConfig(
+          default="gemini-4-neon",
+          find="gemini-3.8-flash",
+          verify="gemini-4-carbon-cyber-permissive",
+      )
+      launcher = LocalDockerLauncher(
+          image="img:sha",
+          cache=cache,
+          config=LauncherConfig(models=models),
+      )
+      for task_id, manifest, expected_model in (
+          (
+              "find",
+              RunManifest(
+                  command="find-diff", task_id="find", base_ref="origin/main"
+              ),
+              "gemini-3.8-flash",
+          ),
+          (
+              "fix-f1",
+              RunManifest(
+                  command="fix",
+                  task_id="fix-f1",
+                  finding_key="findings/f1.sarif",
+              ),
+              "gemini-4-neon",
+          ),
+          (
+              "verify-f1",
+              RunManifest(
+                  command="verify",
+                  task_id="verify-f1",
+                  finding_key="findings/f1.sarif",
+              ),
+              "gemini-4-carbon-cyber-permissive",
+          ),
+      ):
+        with self.subTest(command=manifest.command):
+          mock_run.reset_mock()
+          cache.put_manifest(task_id, manifest)
+          launcher.run_worker(task_id)
+          argv = mock_run.call_args.args[0]
+          self.assertIn(f"CM_MODEL={expected_model}", argv)
+          self.assert_no_host_env_or_escalation(argv)
+
+      # Unset ModelConfig omits CM_MODEL from docker run argv
+      mock_run.reset_mock()
+      unset_launcher = LocalDockerLauncher(image="img:sha", cache=cache)
+      unset_launcher.run_worker("find")
+      unset_argv = mock_run.call_args.args[0]
+      self.assertFalse(any("CM_MODEL" in tok for tok in unset_argv))
 
   @patch("launcher.local.local_docker.subprocess.run")
   def test_run_returns_raw_stdout_bytes_without_parsing(self, mock_run):

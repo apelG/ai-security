@@ -90,6 +90,50 @@ def validate_optional_team_id(value: Optional[str]) -> Optional[str]:
   return value
 
 
+# ---------------------------------------------------------------------------
+# Model selection (`CM_MODEL`)
+# ---------------------------------------------------------------------------
+
+MAX_MODEL_LENGTH = 128
+# Non-empty model names accepted before forwarding into a sandbox.
+_MODEL_RE = re.compile(
+    rf"[A-Za-z][A-Za-z0-9._-]{{0,{MAX_MODEL_LENGTH - 1}}}\Z", re.ASCII
+)
+
+
+def is_valid_model(value: str) -> bool:
+  """Returns True when `value` is a non-empty model name safe to forward."""
+  return isinstance(value, str) and bool(_MODEL_RE.fullmatch(value))
+
+
+def validate_optional_model(
+    value: Optional[str], *, var_name: str = "CM_MODEL"
+) -> Optional[str]:
+  """Checks a model name before it is forwarded into a sandbox.
+
+  The value is never altered: it is returned as given, or rejected.
+
+  Args:
+    value: `None` when no model override is configured, or the model name.
+    var_name: Variable name included in validation error messages.
+
+  Returns:
+    `value`, unchanged.
+
+  Raises:
+    ValueError: If `value` is not `None` and does not match
+      `^[A-Za-z][A-Za-z0-9._-]{0,127}\\Z`.
+  """
+  if value is None:
+    return None
+  if not is_valid_model(value):
+    raise ValueError(
+        f"Invalid {var_name} {value!r}: must start with a letter and match"
+        f" [A-Za-z][A-Za-z0-9._-]{{0,{MAX_MODEL_LENGTH - 1}}}."
+    )
+  return value
+
+
 def _user_config_path(env: Mapping[str, str]) -> Optional[Path]:
   """Returns the `cm` user `config.yaml` path for `CM_HOME` or `HOME`."""
   cm_home = (env.get("CM_HOME") or "").strip()

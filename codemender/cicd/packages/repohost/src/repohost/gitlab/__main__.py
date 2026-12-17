@@ -165,6 +165,7 @@ def _open_scan_resources(
       cache=scan_cache,
       log_level=config.log_level,
       max_parallel=config.max_workers,
+      models=config.models,
   )
   return launcher, scan_cache
 

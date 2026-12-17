@@ -774,6 +774,25 @@ class TestSharedWorkflowCompositionHelpers(unittest.TestCase):
     self.assertIs(built.cache, cache)
     self.assertEqual(built.log_level, "warning")
     self.assertEqual(built.config.max_parallel, 3)
+    from launcher.base import ModelConfig  # pylint: disable=g-import-not-at-top
+
+    self.assertEqual(built.config.models, ModelConfig())
+
+    explicit_models = ModelConfig(
+        default="gemini-4-neon", find="gemini-3.8-flash"
+    )
+    with tempfile.TemporaryDirectory() as tmp_str:
+      cache = LocalArtifactCache(Path(tmp_str) / "cache")
+      with patch.dict(sys.modules, {"launcher.cloudrun": fake_mod}):
+        built_with_models = wf_mod.create_cloudrun_launcher(
+            project="demo-proj-01",
+            bucket="demo-bucket",
+            job_name="cm-job",
+            region="us-central1",
+            cache=cache,
+            models=explicit_models,
+        )
+    self.assertEqual(built_with_models.config.models, explicit_models)
 
   # Governing: docs/openspec/specs/tech/components/repohost/spec.md#req-0005
   def test_export_scan_artifacts_exports_reports_and_blocks_symlinks(

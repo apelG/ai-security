@@ -46,6 +46,7 @@ import tempfile
 import threading
 from typing import Any, Dict, List, Optional, Sequence
 
+from codemender.cm import validate_optional_model
 from codemender.cm import validate_optional_team_id
 from google.cloud import run_v2
 
@@ -418,20 +419,33 @@ class CloudRunClient:
       self,
       task_id: str,
       cache_uri: str,
+      *,
+      model: str | None = None,
   ) -> Any:
-    """Builds RunJobRequest with scrubbed args and env overrides per REQ-0009."""
+    """Builds RunJobRequest with scrubbed args and env overrides per REQ-0009.
+
+    Args:
+      task_id: Unique task identifier.
+      cache_uri: GCS ArtifactCache URI.
+      model: Optional validated `CM_MODEL` override for this task.
+
+    Raises:
+      ValueError: If `model` is not `None` and fails model-name validation.
+    """
+    validated_model = validate_optional_model(model)
 
     env_vars = [
         run_v2.EnvVar(name="CM_WORKER_CACHE_URI", value=cache_uri),
         run_v2.EnvVar(name="CM_WORKER_TASK_ID", value=task_id),
     ]
     # Governing: docs/openspec/specs/tech/components/runner-attribution/spec.md#req-0002
-    # The only customer-supplied value on the execution: an explicitly
-    # configured, validated `CM_TEAM_ID` (an empty value opts out).
+    # Explicitly configured, validated `CM_TEAM_ID` (an empty value opts out).
     if self.config.team_id is not None:
       env_vars.append(
           run_v2.EnvVar(name="CM_TEAM_ID", value=self.config.team_id)
       )
+    if validated_model is not None:
+      env_vars.append(run_v2.EnvVar(name="CM_MODEL", value=validated_model))
     container_override = run_v2.RunJobRequest.Overrides.ContainerOverride(
         args=["--cache-uri", cache_uri, "--task-id", task_id],
         env=env_vars,
@@ -451,8 +465,14 @@ class CloudRunClient:
       task_id: str,
       cache_uri: str,
       timeout_seconds: int | None = None,
+      *,
+      model: str | None = None,
   ) -> int:
-    """Dispatches and awaits a Cloud Run Job execution for cm-worker per REQ-0009."""
+    """Dispatches and awaits a Cloud Run Job execution for cm-worker per REQ-0009.
+
+    Forwards an optional validated `model` as `CM_MODEL` (raising `ValueError`
+    if invalid) and omits `CM_MODEL` when `model` is `None`.
+    """
     if not self.config.project:
       raise CloudRunError(
           "GOOGLE_CLOUD_PROJECT must be configured for Cloud Run execution."
@@ -465,7 +485,9 @@ class CloudRunClient:
     )
 
     jobs_client = self.get_jobs_client()
-    request = self._build_run_job_request(task_id=task_id, cache_uri=cache_uri)
+    request = self._build_run_job_request(
+        task_id=task_id, cache_uri=cache_uri, model=model
+    )
 
     logger.info(
         "Dispatching Cloud Run Job execution for task %s on %s...",

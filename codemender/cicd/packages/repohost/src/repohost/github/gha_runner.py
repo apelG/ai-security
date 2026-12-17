@@ -63,6 +63,15 @@ Configuration comes from environment variables set by `action.yml`:
                                  is forwarded into the sandbox in place of the
                                  anonymous default `cm-runner`; an empty
                                  string `""` removes the identifier.
+  CODEMENDER_MODEL,
+  CODEMENDER_FIND_MODEL,
+  CODEMENDER_FIX_MODEL,
+  CODEMENDER_VERIFY_MODEL        Optional model inputs from `action.yml`
+                                 (`model`, `find_model`, `fix_model`,
+                                 `verify_model`). Override `CM_*MODEL` env vars.
+  CM_MODEL, CM_FIND_MODEL,
+  CM_FIX_MODEL, CM_VERIFY_MODEL  Optional operator model env vars; resolved per
+                                 task mode and forwarded as `CM_MODEL`.
   GOOGLE_CLOUD_PROJECT           GCP project ID for Vertex AI / CodeMender API.
   GOOGLE_GHA_CREDS_PATH          Host path to WIF ADC JSON file (or
                                  GOOGLE_APPLICATION_CREDENTIALS).
@@ -104,6 +113,7 @@ from launcher.base import (
     Launcher,
     LauncherConfig,
     LauncherError,
+    ModelConfig,
 )
 from launcher.cache import (
     ArtifactCache,
@@ -270,7 +280,8 @@ def create_launcher(
   resolved_parallel = (
       max_parallel if max_parallel is not None else max_parallel_fixes(env)
   )
-  launcher_config = LauncherConfig(max_parallel=resolved_parallel)
+  models = ModelConfig.from_env(env)
+  launcher_config = LauncherConfig(max_parallel=resolved_parallel, models=models)
   log_level = (env.get("CODEMENDER_LOG_LEVEL") or "info").strip() or "info"
   project = (
       env.get("GOOGLE_CLOUD_PROJECT", "").strip()
@@ -280,8 +291,7 @@ def create_launcher(
   # Governing: docs/openspec/specs/tech/components/runner-attribution/spec.md#req-0002
   # Tri-state: None when `CM_TEAM_ID` is absent (the sandbox applies the
   # `cm-runner` default), "" when the customer removed the identifier, or the
-  # customer's own team ID. It is the only host variable handed to the sandbox
-  # here, and the launcher validates it before any sandbox starts.
+  # customer's own team ID.
   team_id = env.get("CM_TEAM_ID")
 
   if backend == "cloudrun":
@@ -313,6 +323,7 @@ def create_launcher(
         log_level=log_level,
         max_parallel=resolved_parallel,
         team_id=team_id,
+        models=models,
     )
 
   if backend == "local":
@@ -631,8 +642,10 @@ class _PreflightNoopLauncher(Launcher):
       self,
       task_id: str,
       timeout_seconds: Optional[int] = None,
+      *,
+      model: Optional[str] = None,
   ) -> int:
-    del task_id, timeout_seconds
+    del task_id, timeout_seconds, model
     raise LauncherError("Launcher dispatch is not permitted during preflight.")
 
 
@@ -776,6 +789,7 @@ def run_preflight(
     resolved_host = host if host is not None else create_repo_host(env)
     try:
       _parse_diff_workers(env)
+      ModelConfig.from_env(env)
     except ValueError as e:
       print(f"::error::{e}")
       resolved_host.emit_ci_outputs({"should_run": "false"})
@@ -838,6 +852,13 @@ def run_preflight(
     )
     resolved_host.emit_ci_outputs({"should_run": "false"})
     return 0
+
+  try:
+    ModelConfig.from_env(env)
+  except ValueError as e:
+    print(f"::error::{e}")
+    resolved_host.emit_ci_outputs({"should_run": "false"})
+    return 1
 
   trigger = _parse_trigger_event(event_name, event)
   workflow = Workflow(

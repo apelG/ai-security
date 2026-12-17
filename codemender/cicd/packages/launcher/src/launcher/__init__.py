@@ -32,6 +32,7 @@ from launcher.base import (
     FixOutcome,
     Launcher,
     LauncherError,
+    ModelConfig,
     ParallelResult,
     ParallelTask,
     RunResult,

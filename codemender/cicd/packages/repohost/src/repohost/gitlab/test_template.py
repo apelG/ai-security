@@ -198,7 +198,18 @@ class TestCodemenderTemplateHeaderAndScan(unittest.TestCase):
     header_doc, _ = _load_template_documents()
     self.assertIn("spec", header_doc)
     inputs = header_doc["spec"].get("inputs", {})
-    self.assertEqual(set(inputs.keys()), {"image", "stage", "git_depth"})
+    self.assertEqual(
+        set(inputs.keys()),
+        {
+            "image",
+            "stage",
+            "git_depth",
+            "model",
+            "find_model",
+            "fix_model",
+            "verify_model",
+        },
+    )
 
     self.assertNotIn("default", inputs["image"])
     self.assertEqual(
@@ -207,6 +218,11 @@ class TestCodemenderTemplateHeaderAndScan(unittest.TestCase):
     self.assertEqual(inputs["stage"]["default"], "test")
     self.assertEqual(inputs["git_depth"]["default"], "0")
     self.assertEqual(inputs["git_depth"]["regex"], r"^[0-9]+$")
+    for model_input in ("model", "find_model", "fix_model", "verify_model"):
+      self.assertEqual(inputs[model_input]["default"], "")
+      self.assertEqual(
+          inputs[model_input]["regex"], r"^$|^[A-Za-z][A-Za-z0-9._-]{0,127}$"
+      )
 
   def test_codemender_scan_job_contract(self) -> None:
     _, jobs_doc = _load_template_documents()
@@ -238,6 +254,9 @@ class TestCodemenderTemplateHeaderAndScan(unittest.TestCase):
             "GIT_STRATEGY": "clone",
             "GIT_SUBMODULE_STRATEGY": "none",
             "GIT_DEPTH": "$[[ inputs.git_depth ]]",
+            "CODEMENDER_INPUT_MODEL": "$[[ inputs.model ]]",
+            "CODEMENDER_INPUT_FIND_MODEL": "$[[ inputs.find_model ]]",
+            "CODEMENDER_INPUT_FIX_MODEL": "$[[ inputs.fix_model ]]",
         },
     )
     self.assertEqual(scan["script"], ["/usr/local/bin/cm-gitlab find"])
@@ -291,6 +310,8 @@ class TestCodemenderVerifyJob(unittest.TestCase):
             "GIT_STRATEGY": "clone",
             "GIT_SUBMODULE_STRATEGY": "none",
             "GIT_DEPTH": "0",
+            "CODEMENDER_INPUT_MODEL": "$[[ inputs.model ]]",
+            "CODEMENDER_INPUT_VERIFY_MODEL": "$[[ inputs.verify_model ]]",
         },
     )
     self.assertEqual(

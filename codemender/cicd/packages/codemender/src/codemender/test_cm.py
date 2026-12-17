@@ -693,5 +693,58 @@ class TestRunnerAttribution(unittest.TestCase):
     self.assertEqual(res_user_cfg.stdout, "UNSET")
 
 
+class TestModelValidation(unittest.TestCase):
+  """Tests fail-closed `CM_MODEL` validation helpers."""
+
+  def test_validate_optional_model_accepts_none_and_valid_names(self):
+    from codemender.cm import (
+        MAX_MODEL_LENGTH,
+        is_valid_model,
+        validate_optional_model,
+    )
+
+    self.assertIsNone(validate_optional_model(None))
+    valid_names = (
+        "a",
+        "gemini-3.8-flash",
+        "gemini-4-neon",
+        "gemini-4-carbon-cyber-permissive",
+        "gemini_4.0-preview",
+        "a" * MAX_MODEL_LENGTH,
+    )
+    for name in valid_names:
+      with self.subTest(name=name):
+        self.assertTrue(is_valid_model(name))
+        self.assertEqual(validate_optional_model(name), name)
+
+  def test_validate_optional_model_rejects_invalid_values(self):
+    from codemender.cm import (
+        MAX_MODEL_LENGTH,
+        is_valid_model,
+        validate_optional_model,
+    )
+
+    invalid_names = (
+        "",
+        "   ",
+        123,
+        "4-gemini",
+        "-gemini-4-neon",
+        ".gemini-4-neon",
+        "gemini 4 neon",
+        "gemini-4-neon\n",
+        "gemini-4-neon\x00",
+        "publishers/google/models/gemini-4-neon",
+        "gemini:latest",
+        "gemini;rm -rf /",
+        "a" * (MAX_MODEL_LENGTH + 1),
+    )
+    for bad in invalid_names:
+      with self.subTest(bad=bad):
+        self.assertFalse(is_valid_model(bad))
+        with self.assertRaisesRegex(ValueError, "CM_FIND_MODEL"):
+          validate_optional_model(bad, var_name="CM_FIND_MODEL")
+
+
 if __name__ == "__main__":
   unittest.main()

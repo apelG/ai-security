@@ -115,6 +115,32 @@ inputs:
       `report.md`, one SARIF file per finding and one patch per fix.
     required: false
     default: '3'
+  model:
+    description: >-
+      Optional default LLM model for all CodeMender phases (`find`, `fix`,
+      `verify`). Overridden by per-mode inputs (`find_model`, `fix_model`,
+      `verify_model`) or `CM_<MODE>_MODEL` env vars. Leave empty to use
+      `CM_MODEL` or `cm`'s built-in default.
+    required: false
+    default: ''
+  find_model:
+    description: >-
+      Optional LLM model override for `find-diff` scans. Takes precedence over
+      `model` and `CM_FIND_MODEL`.
+    required: false
+    default: ''
+  fix_model:
+    description: >-
+      Optional LLM model override for `fix` patch generation. Takes precedence
+      over `model` and `CM_FIX_MODEL`.
+    required: false
+    default: ''
+  verify_model:
+    description: >-
+      Optional LLM model override for `verify` exploitability checks. Takes
+      precedence over `model` and `CM_VERIFY_MODEL`.
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -146,6 +172,10 @@ runs:
       env:
         GITHUB_TOKEN: ${{ github.token }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        CODEMENDER_MODEL: ${{ inputs.model }}
+        CODEMENDER_FIND_MODEL: ${{ inputs.find_model }}
+        CODEMENDER_FIX_MODEL: ${{ inputs.fix_model }}
+        CODEMENDER_VERIFY_MODEL: ${{ inputs.verify_model }}
         PYTHONDONTWRITEBYTECODE: '1'
         PYTHONSAFEPATH: '1'
       run: cm-github --preflight
@@ -275,6 +305,10 @@ runs:
         CODEMENDER_DIFF_WORKERS: ${{ inputs.diff_workers }}
         CODEMENDER_FIX: ${{ inputs.fix }}
         CODEMENDER_MAX_PARALLEL_FIXES: ${{ inputs.max_parallel_fixes }}
+        CODEMENDER_MODEL: ${{ inputs.model }}
+        CODEMENDER_FIND_MODEL: ${{ inputs.find_model }}
+        CODEMENDER_FIX_MODEL: ${{ inputs.fix_model }}
+        CODEMENDER_VERIFY_MODEL: ${{ inputs.verify_model }}
         CODEMENDER_VERIFY_REPLY_ID: ${{ steps.preflight.outputs.verify_reply_id }}
         CODEMENDER_OUT_DIR: ${{ runner.temp }}/codemender-out-${{ github.run_id }}-${{ github.run_attempt }}
         GOOGLE_CLOUD_PROJECT: ${{ inputs.gcp_project_id }}

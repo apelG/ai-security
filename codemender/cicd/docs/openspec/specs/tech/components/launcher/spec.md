@@ -397,7 +397,7 @@ MUST dispatch execution via the concrete backend while keeping outer `stdout` cl
    - Repository host tokens (`GITHUB_TOKEN`, `CI_JOB_TOKEN`, `ACTIONS_*`) MUST NOT be passed.
    - OIDC tokens and unallowlisted `CODEMENDER_*` secrets MUST NOT be passed.
    - Pass only explicit `KEY=VALUE` environment variables matching the [ADR-0003](../../../../../adr/ADR-0003.md)
-     allowlist (`GOOGLE_APPLICATION_CREDENTIALS` e.g. `/creds/adc.json`, `GOOGLE_CLOUD_PROJECT`, Vertex region/location, explicit non-secret `CODEMENDER_*` flags, and optional validated `CM_TEAM_ID` override or empty-string opt-out per [Runner Attribution REQ-0002](../runner-attribution/spec.md#req-0002)).
+     allowlist (`GOOGLE_APPLICATION_CREDENTIALS` e.g. `/creds/adc.json`, `GOOGLE_CLOUD_PROJECT`, Vertex region/location, explicit non-secret `CODEMENDER_*` flags, optional validated `CM_TEAM_ID` override or empty-string opt-out per [Runner Attribution REQ-0002](../runner-attribution/spec.md#req-0002), and optional validated per-task `CM_MODEL` override).
 6. **Non-Blocking Container Tracking & Termination**:
    - Active Docker container IDs MUST be tracked safely across concurrent workers.
    - `stop()` MUST attempt graceful termination of each tracked container and force-kill any that fails to exit within a bounded grace period, without blocking concurrent worker threads while termination commands execute.
@@ -416,7 +416,7 @@ MUST dispatch execution via the concrete backend while keeping outer `stdout` cl
 1. **Job Invocation**: Overrides container arguments with
    `args=["--cache-uri", cache.uri, "--task-id", task_id]`.
    Host env vars, `CODEMENDER_SANDBOX_*` overrides, VCS/OIDC tokens, and presigned URLs MUST NOT be passed.
-   The one exception is a validated `CM_TEAM_ID` override or empty-string opt-out that the caller configures explicitly, which MAY be set on the execution ([Runner Attribution REQ-0002](../runner-attribution/spec.md#req-0002)); it MUST NOT be taken from the launcher's ambient environment.
+   The only caller-configured env var exceptions MAY be set on the execution when explicitly configured and validated: `CM_TEAM_ID` (override or empty-string opt-out per [Runner Attribution REQ-0002](../runner-attribution/spec.md#req-0002)) and `CM_MODEL` (resolved per task mode from explicit model configuration); neither MUST be taken from the launcher's ambient environment.
 2. **Active Execution Tracking & Cancellation**: Active Cloud Run Job execution names
    MUST be tracked safely across concurrent workers, calling `jobs.executions.cancel` without blocking concurrent dispatch or completion handling on **both** per-task timeout (`exit_code=124`) **and** host `stop()` (`SIGTERM`/`SIGINT`).
 3. **Stderr Heartbeats & Crash Logging**: Status polling MUST emit heartbeats only to `stderr`, querying Cloud Logging strictly on missing-receipt crash fallback.

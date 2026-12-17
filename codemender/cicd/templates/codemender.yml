@@ -28,6 +28,22 @@ spec:
       description: "Git clone depth for codemender-scan (0 fetches full history)"
       default: "0"
       regex: '^[0-9]+$'
+    model:
+      description: "Optional default LLM model for all CodeMender phases"
+      default: ""
+      regex: '^$|^[A-Za-z][A-Za-z0-9._-]{0,127}$'
+    find_model:
+      description: "Optional LLM model override for find-diff scans"
+      default: ""
+      regex: '^$|^[A-Za-z][A-Za-z0-9._-]{0,127}$'
+    fix_model:
+      description: "Optional LLM model override for fix patch generation"
+      default: ""
+      regex: '^$|^[A-Za-z][A-Za-z0-9._-]{0,127}$'
+    verify_model:
+      description: "Optional LLM model override for verify exploitability checks"
+      default: ""
+      regex: '^$|^[A-Za-z][A-Za-z0-9._-]{0,127}$'
 ---
 codemender-scan:
   stage: $[[ inputs.stage ]]
@@ -47,6 +63,9 @@ codemender-scan:
     GIT_STRATEGY: "clone"
     GIT_SUBMODULE_STRATEGY: "none"
     GIT_DEPTH: "$[[ inputs.git_depth ]]"
+    CODEMENDER_INPUT_MODEL: "$[[ inputs.model ]]"
+    CODEMENDER_INPUT_FIND_MODEL: "$[[ inputs.find_model ]]"
+    CODEMENDER_INPUT_FIX_MODEL: "$[[ inputs.fix_model ]]"
   rules:
     - if: '$CODEMENDER_SCAN_ON_MR == "false"'
       when: never
@@ -91,6 +110,8 @@ codemender-verify:
     GIT_STRATEGY: "clone"
     GIT_SUBMODULE_STRATEGY: "none"
     GIT_DEPTH: "0"
+    CODEMENDER_INPUT_MODEL: "$[[ inputs.model ]]"
+    CODEMENDER_INPUT_VERIFY_MODEL: "$[[ inputs.verify_model ]]"
   rules:
     - if: '$CODEMENDER_SCAN_ON_MR == "false"'
       when: never

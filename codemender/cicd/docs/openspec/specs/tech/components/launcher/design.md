@@ -470,7 +470,7 @@ sequenceDiagram
 - **Forbidden Flags**:
   - Never adds `--privileged`, `--security-opt ...=unconfined`, `--net=host`, or bare `-e VAR`.
 - **Environment Scrubbing**: Only explicit `KEY=VALUE` variables from the [ADR-0003](../../../../../adr/ADR-0003.md)
-  allowlist are passed (`GOOGLE_APPLICATION_CREDENTIALS` e.g. `/creds/adc.json` when mounted, `GOOGLE_CLOUD_PROJECT`, configured Vertex region/location, explicit non-secret `CODEMENDER_*` flags, and an explicitly configured, validated `CM_TEAM_ID` per [Runner Attribution](../runner-attribution/design.md#decision-2) — never arbitrary `CODEMENDER_*` secrets). Repository host
+  allowlist are passed (`GOOGLE_APPLICATION_CREDENTIALS` e.g. `/creds/adc.json` when mounted, `GOOGLE_CLOUD_PROJECT`, configured Vertex region/location, explicit non-secret `CODEMENDER_*` flags, an explicitly configured, validated `CM_TEAM_ID` per [Runner Attribution](../runner-attribution/design.md#decision-2), and an explicitly configured, validated per-task `CM_MODEL` — never arbitrary `CODEMENDER_*` secrets). Repository host
   tokens (`GITHUB_TOKEN`, `CI_JOB_TOKEN`, `ACTIONS_*`) and OIDC tokens are strictly stripped.
 - **Execution Command**:
   ```bash
@@ -488,7 +488,7 @@ sequenceDiagram
 #### 2. `CloudRunLauncher` (`launcher.cloudrun.cloud_run`)
 
 - **Scrubbed Job Overrides**: Dispatches executions via `JobsClient.run_job` overriding container
-  arguments solely with `args=["--cache-uri", cache.uri, "--task-id", task_id]`; zero host env vars, `CODEMENDER_SANDBOX_*` overrides, VCS/OIDC secrets, or presigned URLs are passed, except an explicitly configured, validated `CM_TEAM_ID` per [Runner Attribution](../runner-attribution/design.md#decision-2), which is never read from the launcher's ambient environment.
+  arguments solely with `args=["--cache-uri", cache.uri, "--task-id", task_id]`; zero host env vars, `CODEMENDER_SANDBOX_*` overrides, VCS/OIDC secrets, or presigned URLs are passed, except an explicitly configured, validated `CM_TEAM_ID` per [Runner Attribution](../runner-attribution/design.md#decision-2) and an explicitly configured, validated per-task `CM_MODEL`, neither of which is read from the launcher's ambient environment.
 - **Timeout & `stop()` Cancellation**: Tracks active execution names thread-safely and invokes `ExecutionsClient.cancel_execution` (`jobs.executions.cancel`) lock-free on **both** timeout (synthesizing `exit_code=124` if no valid receipt was flushed) **and** `stop()` (`SIGTERM`/`SIGINT`).
 - **~10s `stderr` Polling & Crash-Only Cloud Logging**: Polls `get_execution` every ~10s emitting heartbeats to `sys.stderr` (within Cloud Logging's 60 read-req/min quota under $M \times K$ tasks), querying Cloud Logging strictly on missing-receipt crashes.
 - **Least-Privilege IAM**: Requires only `roles/run.jobsExecutorWithOverrides` and `roles/run.viewer` ([Security and Trust Zones REQ-0004](../../systems/security-and-trust-zones/spec.md#req-0004), [REQ-0005](../../systems/security-and-trust-zones/spec.md#req-0005), [Decision 3](../../systems/security-and-trust-zones/design.md#decision-3-mode-switched-least-privilege-gcp-wif-local-single-sa-vs-cloud_run-coordinatorworker-dual-sa-split)), omitting `roles/run.developer` and `roles/iam.serviceAccountUser`.

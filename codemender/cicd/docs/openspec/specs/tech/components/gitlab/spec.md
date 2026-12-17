@@ -30,7 +30,7 @@ sdd_extends: docs/openspec/specs/tech/components/repohost/spec.md
   - Host-token isolation, SARIF splitting/fingerprinting, two-tier remediation delivery, and sticky summary fencing ([RepoHost](../repohost/spec.md), [ADR-0003](../../../../../adr/ADR-0003.md), [ADR-0004](../../../../../adr/ADR-0004.md), [ADR-0005](../../../../../adr/ADR-0005.md)).
   - Shared Cloud Run Job, GCS transit bucket, and Cloud Run caller IAM roles ([Terraform REQ-0004](../terraform/spec.md#req-0004)).
 - **Brand New for GitLab CI:**
-  - Cloud Run-only execution (`local` backend removed) and hardened task overrides: `--cache-uri` and `--task-id` arguments plus a task-bounded timeout only, zero host env vars, no `CODEMENDER_SANDBOX_*` override, and timeout/`SIGTERM` cancellation (`REQ-0001`–`REQ-0004`).
+  - Cloud Run-only execution (`local` backend removed) and hardened task overrides: `--cache-uri` and `--task-id` arguments plus a task-bounded timeout only, zero ambient host env vars (except an explicitly configured, validated per-task `CM_MODEL` override), no `CODEMENDER_SANDBOX_*` override, and timeout/`SIGTERM` cancellation (`REQ-0001`–`REQ-0004`).
   - `cm-gitlab` CLI (`find`, `verify`), `docker/gitlab.Dockerfile`, and `templates/codemender.yml` (`REQ-0001`, `REQ-0004`, `REQ-0008.2`).
   - In-process WIF exchange of `GCP_OIDC_TOKEN` (`id_tokens:`) to impersonate `GCP_SERVICE_ACCOUNT` (`REQ-0005`).
   - Merged-results source-branch checkout (`CI_MERGE_REQUEST_SOURCE_BRANCH_SHA`), base-ancestry check, and `CI_SERVER_TLS_CA_FILE` trust (`REQ-0006.1`).
@@ -52,6 +52,7 @@ GitLab has no `local` backend (`backend`, `runner_image`, and `registry_token` a
 | `CODEMENDER_LOG_LEVEL` | `log_level` | `'info'` | Passed to `cm-runner` via `manifest.json`. |
 | `CODEMENDER_FAIL_ON_FINDINGS` | `fail_on_findings` | `'true'` | `'true'` exits `1` when un-dismissed findings remain; `'false'` exits `0` for SARIF ingestion (`REQ-0007.1`). |
 | `CODEMENDER_FIX_ENABLED`, `CODEMENDER_MAX_WORKERS`, `CODEMENDER_VERIFY_FINDING` | `fix`, `max_parallel_fixes`, `@codemender verify` | `'true'`, `'4'`, `''` | Controls parallel fixes, `verify` workers, and optional explicit `verify` override (else MR `@codemender verify` threads; `REQ-0008`-`REQ-0009`). |
+| `CODEMENDER_INPUT_*MODEL`, `CODEMENDER_*MODEL`, `CM_*MODEL` (`MODEL`, `FIND_MODEL`, `FIX_MODEL`, `VERIFY_MODEL`) | `model`, `find_model`, `fix_model`, `verify_model` / `CM_*MODEL` | Optional (unset) | Validated against `^[A-Za-z][A-Za-z0-9._-]{0,127}\Z`, resolved per task mode, and forwarded as `CM_MODEL` (omitted when unset). |
 | `CODEMENDER_SCAN_ON_MR`, `GIT_DEPTH`, `HTTPS_PROXY` / `NO_PROXY` | Workflow `if:`, `fetch-depth`, runner proxy | `'true'`, `'0'`, unset | `'false'` skips jobs; `'0'` clones full history, exiting `1` if shallow history omits the head, base, or common ancestor (REQ-0006). |
 
 ### REQ-0002: Cloud Run-Only Sandbox Execution {#req-0002}
@@ -60,13 +61,13 @@ GitLab CI MUST run `cm` only on Cloud Run Jobs ([design Decision 1](design.md#de
 
 ### REQ-0003: Cloud Run Execution & Override Hardening {#req-0003}
 
-Implementing [Launcher REQ-0009](../launcher/spec.md#req-0009) and [CodeMender Runner System Design](../../systems/codemender-runner/design.md) Decision 2: `cm-gitlab` MUST dispatch every task as a Cloud Run Job execution whose override passes only `--cache-uri` and `--task-id` arguments and a task-bounded timeout, with zero environment variables from the GitLab job (`log_level` travels in `manifest.json`, `CODEMENDER_SANDBOX_*` MUST NOT be set or overridden, and GitLab/OIDC/WIF credentials MUST NOT be sent to Cloud Run). All task I/O MUST stay under the scan's GCS prefix (REQ-0008.1), and `cm-gitlab` MUST cancel running executions on task timeout or `SIGTERM`/`SIGINT`.
+Implementing [Launcher REQ-0009](../launcher/spec.md#req-0009) and [CodeMender Runner System Design](../../systems/codemender-runner/design.md) Decision 2: `cm-gitlab` MUST dispatch every task as a Cloud Run Job execution whose override passes only `--cache-uri` and `--task-id` arguments and a task-bounded timeout, with zero ambient environment variables from the GitLab job except an explicitly configured, validated per-task `CM_MODEL` override (`log_level` travels in `manifest.json`, `CODEMENDER_SANDBOX_*` MUST NOT be set or overridden, and GitLab/OIDC/WIF credentials MUST NOT be sent to Cloud Run). All task I/O MUST stay under the scan's GCS prefix (REQ-0008.1), and `cm-gitlab` MUST cancel running executions on task timeout or `SIGTERM`/`SIGINT`.
 
 #### Scenario: Dispatching tasks with argument-only overrides
 
-- **GIVEN** valid Cloud Run settings and host GitLab/OIDC tokens
+- **GIVEN** valid Cloud Run settings and host GitLab/OIDC tokens (with no model override configured)
 - **WHEN** `cm-gitlab` starts a Cloud Run task and later receives `SIGTERM`
-- **THEN** the execution override MUST carry only `--cache-uri`, `--task-id`, and a task-bounded timeout with no environment variables, and `cm-gitlab` MUST cancel the execution.
+- **THEN** the execution override MUST carry only `--cache-uri`, `--task-id`, and a task-bounded timeout with no host environment variables, and `cm-gitlab` MUST cancel the execution.
 
 ### REQ-0004: `cm-gitlab` Subcommands {#req-0004}
 

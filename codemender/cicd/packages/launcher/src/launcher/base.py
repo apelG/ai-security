@@ -50,6 +50,7 @@ import time
 from typing import Any
 
 import attrs
+from codemender.cm import validate_optional_model
 from codemender.runner import exit_codes
 from codemender.runner.commands.find_diff import MAX_DIFF_WORKERS
 from codemender.runner.commands.find_diff import MIN_DIFF_WORKERS
@@ -124,14 +125,111 @@ class RunResult:
     return None
 
 
+def _read_model_env(
+    env: Mapping[str, str],
+    keys: Sequence[str],
+    errors: list[str],
+) -> str | None:
+  """Resolves the first non-empty model var in `keys`, validating all set keys."""
+  selected: str | None = None
+  for key in keys:
+    raw = env.get(key)
+    if raw is None:
+      continue
+    if not isinstance(raw, str):
+      errors.append(f"Invalid {key}: must be a string.")
+      continue
+    if "\x00" in raw:
+      errors.append(f"Invalid {key}: must not contain NUL bytes.")
+      continue
+    stripped = raw.strip()
+    if not stripped:
+      continue
+    try:
+      validate_optional_model(stripped, var_name=key)
+    except ValueError as exc:
+      errors.append(str(exc))
+      continue
+    if selected is None:
+      selected = stripped
+  return selected
+
+
+@attrs.define(frozen=True)
+class ModelConfig:
+  """Per-mode and global fallback LLM model selection for Zone 1 -> Zone 2.
+
+  Precedence per mode:
+    1. Mode-specific component/action input (`CODEMENDER_INPUT_<MODE>_MODEL`
+       or `CODEMENDER_<MODE>_MODEL`)
+    2. Mode-specific operator env (`CM_<MODE>_MODEL`)
+    3. Global component/action input (`CODEMENDER_INPUT_MODEL` or
+       `CODEMENDER_MODEL`)
+    4. Global operator env (`CM_MODEL`)
+    5. `None` (omit `CM_MODEL` so container/Terraform or `cm` defaults apply)
+  """
+
+  default: str | None = None
+  find: str | None = None
+  fix: str | None = None
+  verify: str | None = None
+
+  def __attrs_post_init__(self) -> None:
+    validate_optional_model(self.default, var_name="CM_MODEL")
+    validate_optional_model(self.find, var_name="CM_FIND_MODEL")
+    validate_optional_model(self.fix, var_name="CM_FIX_MODEL")
+    validate_optional_model(self.verify, var_name="CM_VERIFY_MODEL")
+
+  def for_command(self, command: str) -> str | None:
+    """Returns the effective model for a `RunManifest.command`, or `None`."""
+    if command in ("find-diff", "find"):
+      return self.find if self.find is not None else self.default
+    if command == "fix":
+      return self.fix if self.fix is not None else self.default
+    if command == "verify":
+      return self.verify if self.verify is not None else self.default
+    return self.default
+
+  @classmethod
+  def from_env(cls, env: Mapping[str, str]) -> ModelConfig:
+    """Parses and validates `CODEMENDER_*MODEL` and `CM_*MODEL` variables."""
+    errors: list[str] = []
+    default = _read_model_env(
+        env, ("CODEMENDER_INPUT_MODEL", "CODEMENDER_MODEL", "CM_MODEL"), errors
+    )
+    find = _read_model_env(
+        env,
+        ("CODEMENDER_INPUT_FIND_MODEL", "CODEMENDER_FIND_MODEL", "CM_FIND_MODEL"),
+        errors,
+    )
+    fix = _read_model_env(
+        env,
+        ("CODEMENDER_INPUT_FIX_MODEL", "CODEMENDER_FIX_MODEL", "CM_FIX_MODEL"),
+        errors,
+    )
+    verify = _read_model_env(
+        env,
+        (
+            "CODEMENDER_INPUT_VERIFY_MODEL",
+            "CODEMENDER_VERIFY_MODEL",
+            "CM_VERIFY_MODEL",
+        ),
+        errors,
+    )
+    if errors:
+      raise ValueError("; ".join(errors))
+    return cls(default=default, find=find, fix=fix, verify=verify)
+
+
 @attrs.define(frozen=True)
 class LauncherConfig:
-  """Centralized execution limits and timeout defaults for Launcher."""
+  """Centralized execution limits, timeouts, and model defaults for Launcher."""
 
   max_parallel: int = DEFAULT_MAX_PARALLEL
   find_timeout_seconds: int = DEFAULT_FIND_TIMEOUT_SECONDS
   fix_timeout_seconds: int = DEFAULT_FIX_TIMEOUT_SECONDS
   verify_timeout_seconds: int = DEFAULT_VERIFY_TIMEOUT_SECONDS
+  models: ModelConfig = attrs.field(factory=ModelConfig)
 
 
 @attrs.define(frozen=True)
@@ -521,11 +619,17 @@ class Launcher(abc.ABC):
     except (ArtifactNotFoundError, ArtifactCacheError, ValidationError):
       pass
 
+    model = self.config.models.for_command(command)
     dispatch_error: Exception | None = None
     try:
-      exit_code = self._dispatch_worker(
-          task_id, timeout_seconds=timeout_seconds
-      )
+      if model is not None:
+        exit_code = self._dispatch_worker(
+            task_id, timeout_seconds=timeout_seconds, model=model
+        )
+      else:
+        exit_code = self._dispatch_worker(
+            task_id, timeout_seconds=timeout_seconds
+        )
     except NotImplementedError:
       raise
     except (TimeoutError, subprocess.TimeoutExpired) as exc:
@@ -629,6 +733,8 @@ class Launcher(abc.ABC):
       self,
       task_id: str,
       timeout_seconds: int | None = None,
+      *,
+      model: str | None = None,
   ) -> int:
     """Executes the container worker and returns the process exit code."""
 

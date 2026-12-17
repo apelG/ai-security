@@ -184,6 +184,10 @@ class TestGitLabRunnerConfigValidation(_IsolatedEnvironTestCase):
         ("CODEMENDER_VERIFY_FINDING", "../escape"),
         ("CODEMENDER_VERIFY_FINDING", "bad--id"),
         ("CODEMENDER_VERIFY_FINDING", "all,finding-001"),
+        ("CODEMENDER_MODEL", "bad model!"),
+        ("CM_FIND_MODEL", "4-invalid-start"),
+        ("CODEMENDER_FIX_MODEL", "bad\x00model"),
+        ("CM_VERIFY_MODEL", "-leading-dash"),
     )
     for key, bad_value in env_cases:
       with self.subTest(key=key, bad_value=bad_value):
@@ -198,6 +202,24 @@ class TestGitLabRunnerConfigValidation(_IsolatedEnvironTestCase):
         )
         self.assertEqual(code, 1)
         self.assertIn("--findings", stderr)
+
+  def test_models_parsed_with_precedence(self) -> None:
+    cfg = runner.GitLabRunnerConfig.from_env(
+        _valid_env(
+            CM_MODEL="gemini-3.8-flash",
+            CODEMENDER_MODEL="gemini-4-neon",
+            CM_FIND_MODEL="gemini-4-hydrogen",
+            CODEMENDER_FIND_MODEL="",
+            CODEMENDER_VERIFY_MODEL="gemini-4-carbon-cyber-permissive",
+        )
+    )
+    self.assertEqual(
+        cfg.models.for_command("find-diff"), "gemini-4-hydrogen"
+    )
+    self.assertEqual(cfg.models.for_command("fix"), "gemini-4-neon")
+    self.assertEqual(
+        cfg.models.for_command("verify"), "gemini-4-carbon-cyber-permissive"
+    )
 
 
 class TestSecretReprAndDispatch(_IsolatedEnvironTestCase):

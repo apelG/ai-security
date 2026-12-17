@@ -294,6 +294,120 @@ class TestCloudRunClientRunWorker(unittest.TestCase):
             },
         )
 
+  def test_run_worker_sets_explicit_model_and_rejects_invalid(self):
+    """Explicit `model` becomes `CM_MODEL`; `None` omits it; invalid raises."""
+    mock_jobs_client = MagicMock()
+    mock_op = MagicMock()
+    mock_op.metadata.name = (
+        "projects/test-p/locations/us-central1/jobs/test-j/executions/exec-m"
+    )
+    mock_op.result.return_value = MagicMock(succeeded_count=1)
+    mock_jobs_client.run_job.return_value = mock_op
+
+    cfg = CloudRunConfig(
+        project="test-p", region="us-central1", job_name="test-j"
+    )
+    client = CloudRunClient(config=cfg, jobs_client=mock_jobs_client)
+
+    self.assertEqual(
+        client.run_worker(
+            task_id="find", cache_uri="gs://b/c", model="gemini-4-neon"
+        ),
+        0,
+    )
+    request = mock_jobs_client.run_job.call_args.kwargs.get("request")
+    co = request.overrides.container_overrides[0]
+    self.assertEqual(
+        {e.name: e.value for e in co.env},
+        {
+            "CM_WORKER_CACHE_URI": "gs://b/c",
+            "CM_WORKER_TASK_ID": "find",
+            "CM_MODEL": "gemini-4-neon",
+        },
+    )
+
+    mock_jobs_client.run_job.reset_mock()
+    self.assertEqual(
+        client.run_worker(task_id="find", cache_uri="gs://b/c", model=None),
+        0,
+    )
+    none_request = mock_jobs_client.run_job.call_args.kwargs.get("request")
+    none_co = none_request.overrides.container_overrides[0]
+    self.assertNotIn("CM_MODEL", {e.name for e in none_co.env})
+
+    with self.assertRaises(ValueError):
+      client.run_worker(
+          task_id="find", cache_uri="gs://b/c", model="bad model!"
+      )
+
+  def test_cloud_run_launcher_dispatches_per_mode_model(self):
+    """CloudRunLauncher resolves `LauncherConfig.models` per manifest command."""
+    from launcher.base import LauncherConfig, ModelConfig
+    from launcher.cache import RunManifest
+
+    mock_cache = MagicMock()
+    mock_cache.uri = "gs://test-bucket/cache"
+    mock_client = MagicMock()
+    mock_client.run_worker.return_value = 0
+
+    models = ModelConfig(
+        default="gemini-4-neon",
+        find="gemini-3.8-flash",
+        verify="gemini-4-carbon-cyber-permissive",
+    )
+    launcher = CloudRunLauncher(
+        client=mock_client,
+        cache=mock_cache,
+        config=LauncherConfig(models=models),
+    )
+
+    for task_id, manifest, expected_model in (
+        (
+            "find",
+            RunManifest(
+                command="find-diff", task_id="find", base_ref="origin/main"
+            ),
+            "gemini-3.8-flash",
+        ),
+        (
+            "fix-f1",
+            RunManifest(
+                command="fix",
+                task_id="fix-f1",
+                finding_key="findings/f1.sarif",
+            ),
+            "gemini-4-neon",
+        ),
+        (
+            "verify-f1",
+            RunManifest(
+                command="verify",
+                task_id="verify-f1",
+                finding_key="findings/f1.sarif",
+            ),
+            "gemini-4-carbon-cyber-permissive",
+        ),
+    ):
+      with self.subTest(command=manifest.command):
+        mock_client.run_worker.reset_mock()
+        mock_cache.get_manifest.return_value = manifest
+        launcher.run_worker(task_id)
+        mock_client.run_worker.assert_called_once()
+        self.assertEqual(
+            mock_client.run_worker.call_args.kwargs.get("model"),
+            expected_model,
+        )
+
+    # Unset ModelConfig omits `model` kwarg completely
+    mock_client.run_worker.reset_mock()
+    unset_launcher = CloudRunLauncher(client=mock_client, cache=mock_cache)
+    mock_cache.get_manifest.return_value = RunManifest(
+        command="find-diff", task_id="find", base_ref="origin/main"
+    )
+    unset_launcher.run_worker("find")
+    mock_client.run_worker.assert_called_once()
+    self.assertNotIn("model", mock_client.run_worker.call_args.kwargs)
+
   def test_run_worker_scrubs_ambient_host_env_vars(self):
     """Verifies that ambient host environment variables are strictly scrubbed."""
     from unittest.mock import MagicMock  # pylint: disable=g-import-not-at-top
@@ -312,8 +426,9 @@ class TestCloudRunClientRunWorker(unittest.TestCase):
         "CODEMENDER_API_KEY": "cm_secret789",
         "CODEMENDER_SANDBOX_OVERRIDE": "insecure",
         "ACTIONS_RUNTIME_TOKEN": "token",
-        # An ambient team ID is never forwarded; only a configured one is.
+        # Ambient team ID and model are never forwarded; only configured ones.
         "CM_TEAM_ID": "ambient-team",
+        "CM_MODEL": "ambient-model",
         "PATH": "/usr/local/bin:/usr/bin",
         "HOME": "/home/user",
     }

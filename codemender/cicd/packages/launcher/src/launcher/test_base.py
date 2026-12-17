@@ -2145,5 +2145,78 @@ class TestBug08RobustnessAndInputSanitization(unittest.TestCase):
     self.assertEqual(r4.error, "")
 
 
+class TestModelConfig(unittest.TestCase):
+  """Tests `ModelConfig` validation, precedence, and per-command resolution."""
+
+  def test_direct_constructor_validates_all_fields(self):
+    from launcher.base import ModelConfig
+
+    cfg = ModelConfig(
+        default="gemini-4-neon",
+        find="gemini-3.8-flash",
+        fix="gemini-4-hydrogen",
+        verify="gemini-4-carbon-cyber-permissive",
+    )
+    self.assertEqual(cfg.for_command("find-diff"), "gemini-3.8-flash")
+    self.assertEqual(cfg.for_command("find"), "gemini-3.8-flash")
+    self.assertEqual(cfg.for_command("fix"), "gemini-4-hydrogen")
+    self.assertEqual(
+        cfg.for_command("verify"), "gemini-4-carbon-cyber-permissive"
+    )
+    self.assertEqual(cfg.for_command("unknown"), "gemini-4-neon")
+
+    for kwargs, expected_var in (
+        ({"default": "bad!"}, "CM_MODEL"),
+        ({"find": ""}, "CM_FIND_MODEL"),
+        ({"fix": " gemini-4-neon "}, "CM_FIX_MODEL"),
+        ({"verify": "-bad"}, "CM_VERIFY_MODEL"),
+    ):
+      with self.subTest(kwargs=kwargs):
+        with self.assertRaisesRegex(ValueError, expected_var):
+          ModelConfig(**kwargs)
+
+  def test_from_env_precedence_whitespace_and_fail_closed(self):
+    from launcher.base import ModelConfig
+
+    # CODEMENDER_INPUT_* > CODEMENDER_* > CM_*; whitespace-only falls back
+    cfg = ModelConfig.from_env({
+        "CM_MODEL": "gemini-3.8-flash",
+        "CODEMENDER_MODEL": "  gemini-4-neon  ",
+        "CODEMENDER_INPUT_MODEL": "   ",
+        "CM_FIND_MODEL": "gemini-4-hydrogen",
+        "CODEMENDER_FIND_MODEL": "",
+        "CODEMENDER_INPUT_FIND_MODEL": "",
+        "CM_FIX_MODEL": "gemini-3.8-flash",
+        "CODEMENDER_FIX_MODEL": "gemini-4-argon",
+        "CODEMENDER_INPUT_FIX_MODEL": "gemini-4-neon",
+        "CODEMENDER_VERIFY_MODEL": "gemini-4-carbon-cyber-permissive",
+    })
+    self.assertEqual(cfg.for_command("find-diff"), "gemini-4-hydrogen")
+    self.assertEqual(cfg.for_command("fix"), "gemini-4-neon")
+    self.assertEqual(
+        cfg.for_command("verify"), "gemini-4-carbon-cyber-permissive"
+    )
+    self.assertEqual(cfg.for_command("unknown"), "gemini-4-neon")
+
+    # Fail-closed even when higher-precedence var is valid and lower is invalid
+    with self.assertRaisesRegex(ValueError, "CM_MODEL"):
+      ModelConfig.from_env({
+          "CODEMENDER_MODEL": "gemini-4-neon",
+          "CM_MODEL": "bad model!",
+      })
+
+    # Multiple invalid vars aggregated + non-string value handled without TypeError
+    with self.assertRaises(ValueError) as ctx:
+      ModelConfig.from_env({
+          "CODEMENDER_FIND_MODEL": "bad find!",
+          "CM_FIX_MODEL": 123,  # type: ignore[dict-item]
+          "CM_VERIFY_MODEL": "bad\x00verify",
+      })
+    msg = str(ctx.exception)
+    self.assertIn("CODEMENDER_FIND_MODEL", msg)
+    self.assertIn("CM_FIX_MODEL", msg)
+    self.assertIn("CM_VERIFY_MODEL", msg)
+
+
 if __name__ == "__main__":
   unittest.main()

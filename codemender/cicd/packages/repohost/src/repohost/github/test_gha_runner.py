@@ -792,6 +792,114 @@ class TestMain(unittest.TestCase):
         self.assertIn("::error::Invalid CM_TEAM_ID 'bad space!'", printed)
     mock_run_pr.assert_not_called()
 
+  def test_create_launcher_forwards_models_from_env_only(self):
+    fake_cache = LocalArtifactCache(os.path.join(self._temp_dir, "fake_gcs"))
+    for backend in ("local", "cloudrun"):
+      with self.subTest(backend=backend):
+        env = self._env(
+            CODEMENDER_BACKEND=backend,
+            GITHUB_SHA=self._head_sha,
+            GITHUB_REF_NAME="main",
+            CM_MODEL="gemini-3.8-flash",
+            CODEMENDER_MODEL="gemini-4-neon",
+            CM_FIND_MODEL="gemini-4-hydrogen",
+            CODEMENDER_FIND_MODEL="",
+            CODEMENDER_VERIFY_MODEL="gemini-4-carbon-cyber-permissive",
+        )
+        with (
+            patch.dict(os.environ, {"CM_MODEL": "ambient-model"}),
+            patch.object(
+                gha_runner, "open_artifact_cache", return_value=fake_cache
+            ),
+        ):
+          launcher = gha_runner.create_launcher(
+              env, local_cache_dir=self._temp_dir
+          )
+        self.assertEqual(
+            launcher.config.models.for_command("find-diff"),
+            "gemini-4-hydrogen",
+        )
+        self.assertEqual(
+            launcher.config.models.for_command("fix"),
+            "gemini-4-neon",
+        )
+        self.assertEqual(
+            launcher.config.models.for_command("verify"),
+            "gemini-4-carbon-cyber-permissive",
+        )
+
+  @patch.object(gha_runner, "run_pr")
+  def test_invalid_model_fails_before_running(self, mock_run_pr):
+    fake_cache = LocalArtifactCache(os.path.join(self._temp_dir, "fake_gcs"))
+    for backend in ("local", "cloudrun"):
+      with self.subTest(backend=backend):
+        env = self._env(
+            CODEMENDER_BACKEND=backend, CODEMENDER_FIND_MODEL="bad model!"
+        )
+        with (
+            patch.object(
+                gha_runner, "open_artifact_cache", return_value=fake_cache
+            ),
+            patch("builtins.print") as mock_print,
+        ):
+          rc = gha_runner.main(env)
+        self.assertEqual(rc, 1)
+        printed = " ".join(str(c.args[0]) for c in mock_print.call_args_list)
+        self.assertIn("::error::Invalid CODEMENDER_FIND_MODEL", printed)
+    mock_run_pr.assert_not_called()
+
+  @patch.object(gha_runner, "Workflow")
+  def test_preflight_rejects_invalid_model_before_verify_lock(
+      self, mock_workflow
+  ):
+    fake_host = MagicMock()
+    # 1. pull_request event fails fast in preflight
+    pr_env = self._env(
+        GITHUB_EVENT_NAME="pull_request",
+        CODEMENDER_MODEL="bad model!",
+    )
+    with patch("builtins.print") as mock_print:
+      rc = gha_runner.run_preflight(pr_env, host=fake_host)
+    self.assertEqual(rc, 1)
+    fake_host.emit_ci_outputs.assert_called_with({"should_run": "false"})
+    printed = " ".join(str(c.args[0]) for c in mock_print.call_args_list)
+    self.assertIn("::error::Invalid CODEMENDER_MODEL", printed)
+
+    # 2. pull_request_review_comment fails before acquiring verify lock
+    fake_host.reset_mock()
+    event_path = os.path.join(self._temp_dir, "verify_event.json")
+    with open(event_path, "w", encoding="utf-8") as f:
+      json.dump(
+          {
+              "action": "created",
+              "pull_request": {
+                  "number": 7,
+                  "head": {"repo": {"full_name": "acme/repo"}},
+                  "base": {"repo": {"full_name": "acme/repo"}},
+              },
+              "comment": {
+                  "id": 99,
+                  "in_reply_to_id": 50,
+                  "author_association": "MEMBER",
+                  "user": {"login": "alice", "type": "User"},
+                  "body": "@codemender verify",
+              },
+          },
+          f,
+      )
+    verify_env = self._env(
+        GITHUB_EVENT_NAME="pull_request_review_comment",
+        GITHUB_EVENT_PATH=event_path,
+        GITHUB_REPOSITORY="acme/repo",
+        GITHUB_TOKEN="tok",
+        CODEMENDER_VERIFY_MODEL="bad verify!",
+    )
+    with patch("builtins.print") as mock_print:
+      rc = gha_runner.run_preflight(verify_env, host=fake_host)
+    self.assertEqual(rc, 1)
+    fake_host.emit_ci_outputs.assert_called_with({"should_run": "false"})
+    mock_workflow.assert_not_called()
+
 
 class TestM2FixConfigAndOrchestration(unittest.TestCase):
 

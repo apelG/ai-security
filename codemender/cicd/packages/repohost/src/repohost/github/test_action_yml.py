@@ -773,6 +773,35 @@ class TestUpstreamBuildImageWorkflow(unittest.TestCase):
       self.assertNotIn("ghcr.io/example-org/codemender-runner", pushed)
 
 
+class TestActionModelInputs(unittest.TestCase):
+  """Verifies both composite actions expose per-mode and global model inputs."""
+
+  def test_both_actions_expose_model_inputs_and_env_vars(self):
+    import yaml  # pylint: disable=g-import-not-at-top
+
+    expected_inputs = ("model", "find_model", "fix_model", "verify_model")
+    expected_env = {
+        "CODEMENDER_MODEL": "${{ inputs.model }}",
+        "CODEMENDER_FIND_MODEL": "${{ inputs.find_model }}",
+        "CODEMENDER_FIX_MODEL": "${{ inputs.fix_model }}",
+        "CODEMENDER_VERIFY_MODEL": "${{ inputs.verify_model }}",
+    }
+    for action_yml in (_CODEMENDER_YML, _CODEMENDER_LOCAL_YML):
+      with self.subTest(action=str(action_yml)):
+        data = yaml.safe_load(action_yml.read_text(encoding="utf-8"))
+        inputs = data["inputs"]
+        for name in expected_inputs:
+          self.assertIn(name, inputs)
+          self.assertFalse(inputs[name].get("required", False))
+          self.assertEqual(inputs[name].get("default"), "")
+        for step_name in ("Pre-flight check", "Run CodeMender"):
+          step = next(
+              s for s in data["runs"]["steps"] if s.get("name") == step_name
+          )
+          for env_key, env_val in expected_env.items():
+            self.assertEqual(step["env"].get(env_key), env_val)
+
+
 if __name__ == "__main__":
   unittest.main()
 

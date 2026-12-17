@@ -132,6 +132,8 @@ class CloudRunLauncher(Launcher):
       self,
       task_id: str,
       timeout_seconds: int | None = None,
+      *,
+      model: str | None = None,
   ) -> int:
     with self._lock:
       if self._stopped:
@@ -149,11 +151,19 @@ class CloudRunLauncher(Launcher):
         timeout_seconds if timeout_seconds is not None else self.timeout_seconds
     )
 
-    exit_code = self.client.run_worker(
-        task_id=task_id,
-        cache_uri=cache.uri,
-        timeout_seconds=timeout,
-    )
+    if model is not None:
+      exit_code = self.client.run_worker(
+          task_id=task_id,
+          cache_uri=cache.uri,
+          timeout_seconds=timeout,
+          model=model,
+      )
+    else:
+      exit_code = self.client.run_worker(
+          task_id=task_id,
+          cache_uri=cache.uri,
+          timeout_seconds=timeout,
+      )
 
     if exit_code != 0 and exit_code != 124:
       try:

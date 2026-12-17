@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Self
 
 from launcher import validators
+from launcher.base import ModelConfig
 from launcher.cache.errors import InvalidCacheKeyError
 from launcher.cache.gcs import parse_gcs_uri
 
@@ -284,6 +285,7 @@ class GitLabRunnerConfig:
   fix_enabled: bool = DEFAULT_FIX_ENABLED
   max_workers: int = DEFAULT_MAX_WORKERS
   verify_finding: str = DEFAULT_VERIFY_FINDING
+  models: ModelConfig = dataclasses.field(default_factory=ModelConfig)
 
   @classmethod
   def from_env(cls, env: Mapping[str, str] | None = None) -> Self:
@@ -318,6 +320,11 @@ class GitLabRunnerConfig:
     log_level, fail_on_findings, fix_enabled, max_workers, verify_finding = (
         _parse_optional_vars(source, errors)
     )
+    try:
+      models = ModelConfig.from_env(source)
+    except ValueError as exc:
+      errors.append(str(exc))
+      models = ModelConfig()
     if errors:
       msg = errors[0] if len(errors) == 1 else "\n  - " + "\n  - ".join(errors)
       raise GitLabConfigError(msg)
@@ -335,6 +342,7 @@ class GitLabRunnerConfig:
         fix_enabled=fix_enabled,
         max_workers=max_workers,
         verify_finding=verify_finding,
+        models=models,
     )
 
   @staticmethod

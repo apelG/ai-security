@@ -1013,6 +1013,42 @@ class TestCmGitLabCliWiring(gitlab_helpers.IsolatedEnvironTestCase):
     mock_client_cancel.assert_called_once()
     self.assertIn("interrupted or cancelled. Check", stderr)
 
+  def test_open_scan_resources_forwards_models_to_cloudrun_launcher(
+      self,
+  ) -> None:
+    from repohost.gitlab import __main__ as gitlab_main
+
+    config = _make_config(
+        CODEMENDER_INPUT_MODEL="gemini-4-neon",
+        CM_FIND_MODEL="gemini-3.8-flash",
+    )
+    change_context = models.ChangeContext(
+        repo_id="group/project",
+        change_id="19",
+        head_sha="a" * 40,
+        base_sha="b" * 40,
+        base_ref="main",
+        head_ref="feat/mr",
+        is_fork=False,
+    )
+    fake_cache = mock.MagicMock()
+    fake_launcher = mock.MagicMock()
+    with (
+        mock.patch.object(
+            launcher_cache, "open_artifact_cache", return_value=fake_cache
+        ),
+        mock.patch.object(
+            workflow, "create_cloudrun_launcher", return_value=fake_launcher
+        ) as mock_create,
+    ):
+      gitlab_main._open_scan_resources(
+          config,
+          change_context=change_context,
+          env={"CI_PROJECT_ID": "4242"},
+      )
+    mock_create.assert_called_once()
+    self.assertEqual(mock_create.call_args.kwargs.get("models"), config.models)
+
 
 if __name__ == "__main__":
   unittest.main()
