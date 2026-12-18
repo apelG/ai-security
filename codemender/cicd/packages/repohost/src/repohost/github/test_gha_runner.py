@@ -545,6 +545,51 @@ class TestRunPr(unittest.TestCase):
         os.path.isfile(os.path.join(out_dir, "findings", "finding-001.sarif"))
     )
 
+  def test_pr_comment_header_rendered_before_findings_table(self):
+    launcher = _SimulatedLauncher(self._cache, sarif=_SARIF_WITH_FINDINGS)
+    env = dict(
+        self._env,
+        CODEMENDER_PR_COMMENT_HEADER=(
+            "Security Pilot Banner — [FAQ](https://example.com/faq)"
+        ),
+    )
+    self.assertEqual(
+        gha_runner.run_pr(self._event, env, launcher, host=self._host), 0
+    )
+    body = self._host.current_summary or ""
+    self.assertTrue(body.startswith("<!-- codemender-summary -->\n"))
+    self.assertIn(
+        "Security Pilot Banner — [FAQ](https://example.com/faq)", body
+    )
+    self.assertLess(
+        body.index("Security Pilot Banner"),
+        body.index("| Finding ID |"),
+    )
+
+  def test_oversized_pr_comment_header_warns_and_truncates(self):
+    launcher = _SimulatedLauncher(self._cache, sarif=_SARIF_WITH_FINDINGS)
+    long_header = "A" * 2500
+    env = dict(self._env, CODEMENDER_PR_COMMENT_HEADER=long_header)
+    buf = io.StringIO()
+    with patch("sys.stdout", buf):
+      rc = gha_runner.run_pr(self._event, env, launcher, host=self._host)
+    self.assertEqual(rc, 0)
+    self.assertIn(
+        "::warning::CODEMENDER_PR_COMMENT_HEADER exceeds 2000 characters",
+        buf.getvalue(),
+    )
+    body = self._host.current_summary or ""
+    self.assertIn("A" * 1999 + "…", body)
+    self.assertNotIn("A" * 2000, body)
+
+  def test_nul_byte_in_pr_comment_header_fails_before_dispatch(self):
+    launcher = _SimulatedLauncher(self._cache)
+    env = dict(self._env, CODEMENDER_PR_COMMENT_HEADER="bad\x00header")
+    self.assertEqual(
+        gha_runner.run_pr(self._event, env, launcher, host=self._host), 1
+    )
+    self.assertEqual(launcher.find_calls, [])
+
   def test_fork_pr_handles_comment_failure_with_diagnostic(self):
     fork_event = _pr_event(
         head_repo="fork-owner/r",
@@ -683,6 +728,25 @@ class TestMain(unittest.TestCase):
     )
     rc = gha_runner.run_preflight(
         self._env(CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS="99999"),
+        host=host,
+    )
+    self.assertEqual(rc, 1)
+    self.assertEqual(host.emitted_outputs.get("should_run"), "false")
+
+  @patch.object(gha_runner, "run_pr")
+  def test_nul_byte_pr_comment_header_fails_before_running(self, mock_run_pr):
+    self.assertEqual(
+        gha_runner.main(self._env(CODEMENDER_PR_COMMENT_HEADER="bad\x00hdr")),
+        1,
+    )
+    mock_run_pr.assert_not_called()
+
+  def test_preflight_rejects_nul_byte_pr_comment_header(self):
+    host = _in_memory_host(
+        _pr_event(base_sha=self._base_sha, head_sha=self._head_sha)
+    )
+    rc = gha_runner.run_preflight(
+        self._env(CODEMENDER_PR_COMMENT_HEADER="bad\x00hdr"),
         host=host,
     )
     self.assertEqual(rc, 1)

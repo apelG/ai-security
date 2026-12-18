@@ -128,6 +128,14 @@ inputs:
       precedence over `model` and `CM_VERIFY_MODEL`.
     required: false
     default: ''
+  pr_comment_header:
+    description: >-
+      Optional Markdown header text inserted into the sticky PR summary comment
+      immediately before vulnerability findings. Sanitized against raw HTML,
+      images, code fences, and mentions; truncated to 2000 characters; never
+      forwarded into cm-runner containers.
+    required: false
+    default: ''
 
 outputs:
   models_used:
@@ -176,6 +184,7 @@ runs:
         CODEMENDER_FIX_MODEL: ${{ inputs.fix_model }}
         CODEMENDER_VERIFY_MODEL: ${{ inputs.verify_model }}
         CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS: ${{ inputs.find_diff_timeout_seconds }}
+        CODEMENDER_PR_COMMENT_HEADER: ${{ inputs.pr_comment_header }}
         PYTHONDONTWRITEBYTECODE: '1'
         PYTHONSAFEPATH: '1'
       run: cm-github --preflight
@@ -205,6 +214,7 @@ runs:
         CODEMENDER_FIND_MODEL: ${{ inputs.find_model }}
         CODEMENDER_FIX_MODEL: ${{ inputs.fix_model }}
         CODEMENDER_VERIFY_MODEL: ${{ inputs.verify_model }}
+        CODEMENDER_PR_COMMENT_HEADER: ${{ inputs.pr_comment_header }}
         CODEMENDER_VERIFY_REPLY_ID: ${{ steps.preflight.outputs.verify_reply_id }}
         CODEMENDER_OUT_DIR: ${{ runner.temp }}/codemender-out-${{ github.run_id }}-${{ github.run_attempt }}
         GOOGLE_CLOUD_PROJECT: ${{ inputs.gcp_project_id }}

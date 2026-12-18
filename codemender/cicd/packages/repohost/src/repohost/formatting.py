@@ -54,6 +54,7 @@ UNTESTED_NOTE = (
 DEFAULT_STATUS_DESCRIPTION_MAX_CHARACTERS = 140
 MAX_FINDING_TITLE_LENGTH = 120
 MAX_DESCRIPTION_LENGTH = 2000
+MAX_COMMENT_HEADER_LENGTH = 2000
 
 CELL_WORKING = "⏳ Working"
 CELL_SUGGESTED = "✅ Suggested"
@@ -1141,10 +1142,31 @@ def _render_summary_row(finding: Finding, status: str) -> str:
   )
 
 
+def _sanitize_comment_header(header: str | None) -> str | None:
+  """Sanitizes and bounds an optional summary comment header (REQ-0007).
+
+  Strips NUL bytes, Markdown image beacons, and code fences before truncating
+  to `MAX_COMMENT_HEADER_LENGTH`, then escapes pipes, raw HTML angle brackets,
+  leading `/` quick actions, and `@` mentions via `sanitize_markdown_multiline`
+  while preserving links, inline formatting, bullet lists, and paragraphs.
+  """
+  if header is None:
+    return None
+  raw = str(header).replace("\x00", "")
+  if not raw.strip():
+    return None
+  cleaned = strip_markdown_images(neutralize_code_fences(raw))
+  truncated = _truncate_text(cleaned.strip(), MAX_COMMENT_HEADER_LENGTH)
+  sanitized = sanitize_markdown_multiline(truncated)
+  return sanitized or None
+
+
 def default_render_summary(
     findings: Sequence[Finding],
     cell_statuses: Mapping[str, str] | None = None,
     error: str | None = None,
+    *,
+    comment_header: str | None = None,
 ) -> str:
   """Default portable Markdown summary table formatter (REQ-0007, REQ-0009).
 
@@ -1153,12 +1175,14 @@ def default_render_summary(
     cell_statuses: Optional map of finding ID to canonical status cell text.
     error: Optional fatal scan or cancellation error message. Rendered above
       the findings table when `findings` is non-empty, or standalone otherwise.
+    comment_header: Optional sanitized Markdown header text placed after the
+      summary heading and immediately before findings/status content.
 
   Returns:
     Markdown comment body prefixed with `STICKY_SUMMARY_MARKER`.
   """
   cell_statuses = cell_statuses or {}
-  prefix = f"{STICKY_SUMMARY_MARKER}\n"
+  safe_header = _sanitize_comment_header(comment_header)
   safe_error = (
       _sanitize_truncated_cell(error, MAX_DESCRIPTION_LENGTH)
       if error
@@ -1166,16 +1190,27 @@ def default_render_summary(
   )
   if not findings:
     if safe_error is not None:
-      return f"{prefix}❌ **CodeMender scan failed.**\n\n{safe_error}\n"
-    return (
-        f"{prefix}## CodeMender Scan Summary\n\n"
-        "✅ **No security findings detected.**\n"
-    )
+      lines = [STICKY_SUMMARY_MARKER]
+      if safe_header is not None:
+        lines.extend([safe_header, ""])
+      lines.extend(["❌ **CodeMender scan failed.**", "", safe_error])
+      return "\n".join(lines) + "\n"
+    lines = [
+        STICKY_SUMMARY_MARKER,
+        "## CodeMender Scan Summary",
+        "",
+    ]
+    if safe_header is not None:
+      lines.extend([safe_header, ""])
+    lines.append("✅ **No security findings detected.**")
+    return "\n".join(lines) + "\n"
   lines = [
       STICKY_SUMMARY_MARKER,
       "## CodeMender Scan Summary",
       "",
   ]
+  if safe_header is not None:
+    lines.extend([safe_header, ""])
   if safe_error is not None:
     lines.extend([
         "❌ **CodeMender scan failed.**",
