@@ -252,17 +252,27 @@ class _SimulatedLauncher(Launcher):
   def stop(self):
     self.stop_calls += 1
 
-  def find(self, repo_dir, base_ref, *, diff_workers=None, timeout_seconds=None):
+  def find(
+      self,
+      repo_dir,
+      base_ref,
+      *,
+      diff_workers=None,
+      timeout_seconds=None,
+      find_diff_timeout_seconds=None,
+  ):
     self.find_calls.append({
         "repo_dir": str(repo_dir),
         "base_ref": base_ref,
         "diff_workers": diff_workers,
+        "find_diff_timeout_seconds": find_diff_timeout_seconds,
     })
     return super().find(
         repo_dir,
         base_ref,
         diff_workers=diff_workers,
         timeout_seconds=timeout_seconds,
+        find_diff_timeout_seconds=find_diff_timeout_seconds,
     )
 
   def fix(self, finding_ids=None, shard=None, max_workers=4, timeout_seconds=None):
@@ -479,6 +489,43 @@ class TestRunPr(unittest.TestCase):
     )
     self.assertEqual(launcher.find_calls, [])
 
+  def test_custom_find_diff_timeout_seconds_passed_to_find_diff(self):
+    launcher = _SimulatedLauncher(self._cache)
+    env = dict(self._env, CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS="2700")
+    buf = io.StringIO()
+    with patch("sys.stdout", buf):
+      rc = gha_runner.run_pr(self._event, env, launcher, host=self._host)
+    self.assertEqual(rc, 0)
+    self.assertEqual(
+        launcher.find_calls[0]["find_diff_timeout_seconds"], 2700
+    )
+    self.assertNotIn("::warning::", buf.getvalue())
+
+  def test_large_find_diff_timeout_seconds_emits_layer3_warning(self):
+    launcher = _SimulatedLauncher(self._cache)
+    env = dict(self._env, CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS="3600")
+    buf = io.StringIO()
+    with patch("sys.stdout", buf):
+      rc = gha_runner.run_pr(self._event, env, launcher, host=self._host)
+    self.assertEqual(rc, 0)
+    self.assertEqual(
+        launcher.find_calls[0]["find_diff_timeout_seconds"], 3600
+    )
+    self.assertIn("::warning::CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS=3600s", buf.getvalue())
+    self.assertIn("runner_timeout", buf.getvalue())
+
+  def test_invalid_find_diff_timeout_seconds_in_run_pr_fails_before_dispatch(
+      self,
+  ):
+    for bad_val in ("0", "-10", "86401", "not-an-int"):
+      with self.subTest(val=bad_val):
+        launcher = _SimulatedLauncher(self._cache)
+        env = dict(self._env, CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS=bad_val)
+        self.assertEqual(
+            gha_runner.run_pr(self._event, env, launcher, host=self._host), 1
+        )
+        self.assertEqual(launcher.find_calls, [])
+
   def test_findings_posts_summary_table_and_exports_sarif(self):
     launcher = _SimulatedLauncher(self._cache, sarif=_SARIF_WITH_FINDINGS)
     out_dir = os.path.join(self._temp_dir, "out")
@@ -620,6 +667,26 @@ class TestMain(unittest.TestCase):
         gha_runner.main(self._env(CODEMENDER_DIFF_WORKERS="99")), 1
     )
     mock_run_pr.assert_not_called()
+
+  @patch.object(gha_runner, "run_pr")
+  def test_invalid_find_diff_timeout_seconds_fails_before_running(
+      self, mock_run_pr
+  ):
+    self.assertEqual(
+        gha_runner.main(self._env(CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS="0")), 1
+    )
+    mock_run_pr.assert_not_called()
+
+  def test_preflight_rejects_invalid_find_diff_timeout_seconds(self):
+    host = _in_memory_host(
+        _pr_event(base_sha=self._base_sha, head_sha=self._head_sha)
+    )
+    rc = gha_runner.run_preflight(
+        self._env(CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS="99999"),
+        host=host,
+    )
+    self.assertEqual(rc, 1)
+    self.assertEqual(host.emitted_outputs.get("should_run"), "false")
 
   @patch.object(gha_runner, "run_pr", return_value=0)
   def test_launcher_factory_cloudrun_default(self, mock_run_pr):

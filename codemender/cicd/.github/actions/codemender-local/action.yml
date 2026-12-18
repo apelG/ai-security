@@ -109,6 +109,15 @@ inputs:
       Number of concurrent workers for `cm-runner find-diff` (1..16).
     required: false
     default: '8'
+  find_diff_timeout_seconds:
+    description: >-
+      Optional override in seconds for the Layer 1 `cm find --diff` timeout
+      (1..86400; defaults to 1800s / 30m when empty). The enclosing container
+      timeout automatically scales by +300s to preserve overhead buffers.
+      Values above 3000s require also increasing workflow `timeout-minutes` and
+      GCP WIF token lifetime.
+    required: false
+    default: ''
   artifact_retention_days:
     description: >-
       Number of days to retain the uploaded workflow artifacts: `report.sarif`,
@@ -188,6 +197,7 @@ runs:
         CODEMENDER_FIND_MODEL: ${{ inputs.find_model }}
         CODEMENDER_FIX_MODEL: ${{ inputs.fix_model }}
         CODEMENDER_VERIFY_MODEL: ${{ inputs.verify_model }}
+        CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS: ${{ inputs.find_diff_timeout_seconds }}
         PYTHONDONTWRITEBYTECODE: '1'
         PYTHONSAFEPATH: '1'
       run: cm-github --preflight
@@ -316,6 +326,7 @@ runs:
         CODEMENDER_LOG_LEVEL: ${{ inputs.log_level }}
         CODEMENDER_CONTAINER_RUNTIME: ${{ inputs.container_runtime }}
         CODEMENDER_DIFF_WORKERS: ${{ inputs.diff_workers }}
+        CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS: ${{ inputs.find_diff_timeout_seconds }}
         CODEMENDER_FIX: ${{ inputs.fix }}
         CODEMENDER_MAX_PARALLEL_FIXES: ${{ inputs.max_parallel_fixes }}
         CODEMENDER_MODEL: ${{ inputs.model }}

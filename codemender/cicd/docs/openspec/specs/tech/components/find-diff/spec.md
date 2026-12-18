@@ -64,6 +64,9 @@ command-specific flags:
   and `report.md`) are written.
 - `--diff-workers N`: Optional number of concurrent workers for `cm find --diff`
   (default: `8`, valid range: `1..16`).
+- `--timeout-sec SECONDS`: Optional timeout override in seconds for the
+  `cm find --diff` subprocess (default: Layer 1 `FIND_DIFF_TIMEOUT_SEC`, valid
+  range: `1..86400`).
 
 All user-supplied filesystem paths (`--repo` and `--out`) MUST be normalized to
 resolved absolute paths with user home expansion so user home directory prefixes (`~`),
@@ -104,6 +107,9 @@ target Git reference prior to invoking `cm find`:
    - If `--diff-workers` is not an integer between `1` and `16`, `cm-runner find-diff`
      MUST log the reason to `stderr`, write nothing to `stdout`, and return exit
      code `2`.
+   - If `--timeout-sec` is supplied and is not a finite number between `1` and
+     `86400`, `cm-runner find-diff` MUST log the reason to `stderr`, write
+     nothing to `stdout`, and return exit code `2`.
 1. **Git Repository & Base Reference Pre-Flight Checks (Exit Code `3`):**
    - Before invoking `cm find --diff`, `find-diff` MUST verify that `--repo`
      resides inside a valid Git working tree. If not, the command MUST exit
@@ -186,7 +192,7 @@ findings to those relevant to the diff:
      scan completion (exit `0`) from genuine execution errors (exit `3`).
    - Outer circuit-breaker timeout governed by the Layer 1 `find-diff` budget
      in [Timeouts](../timeouts/spec.md#req-0001) (sized above `cm find --diff`'s
-     per-file `--diff-job-timeout`).
+     per-file `--diff-job-timeout`), unless overridden via `--timeout-sec`.
    - All human-readable progress output produced by `cm find --diff` on its
      subprocess `stdout` and `stderr` MUST be forwarded to `cm-runner`'s
      `stderr`.
@@ -348,7 +354,8 @@ ______________________________________________________________________
   discovered.
 - `2`: Invalid CLI arguments (e.g., unknown flags,
   non-directory `--repo`, empty `--base` reference, `--diff-workers` outside
-  `1..16`, or `--out` pointing to an existing regular file).
+  `1..16`, `--timeout-sec` outside `1..86400`, or `--out` pointing to an
+  existing regular file).
 - `3`: Any execution failure, including a missing or
   broken `cm` binary, non-Git `--repo` workspace, invalidly formatted or
   non-existent `--base` Git reference, non-zero exit from `cm find --diff` or

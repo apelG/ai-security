@@ -72,10 +72,21 @@ from launcher.validators import ValidationError
 class _TestLauncher(Launcher):
   """Concrete test double of Launcher implementing template method dispatch."""
 
-  def __init__(self, cache: Any = None, config: Any = None) -> None:
-    super().__init__(cache=cache, config=config)
+  def __init__(
+      self,
+      cache: Any = None,
+      config: Any = None,
+      *,
+      explicit_timeout_seconds: int | None = None,
+  ) -> None:
+    super().__init__(
+        cache=cache,
+        config=config,
+        explicit_timeout_seconds=explicit_timeout_seconds,
+    )
     self.stopped = False
     self.worker_calls: list[str] = []
+    self.worker_timeouts: list[int | None] = []
     self.worker_exit_codes: dict[str, int] = {}
 
   def stop(self) -> None:
@@ -84,8 +95,8 @@ class _TestLauncher(Launcher):
   def _dispatch_worker(
       self, task_id: str, timeout_seconds: int | None = None
   ) -> int:
-    del timeout_seconds
     self.worker_calls.append(task_id)
+    self.worker_timeouts.append(timeout_seconds)
     return self.worker_exit_codes.get(task_id, EXIT_OK)
 
 
@@ -834,6 +845,76 @@ class TestFindOrchestration(unittest.TestCase):
       self.launcher.find(self.repo_dir, base_ref="main", diff_workers=0)
     with self.assertRaises(ValidationError):
       self.launcher.find(self.repo_dir, base_ref="main", diff_workers=65)
+
+  def test_find_validates_find_diff_timeout_seconds(self):
+    for bad_timeout in (0, -5, 86401, True, False, 12.5, "1800"):
+      with self.subTest(find_diff_timeout_seconds=bad_timeout):
+        with self.assertRaises(ValidationError):
+          self.launcher.find(
+              self.repo_dir,
+              base_ref="main",
+              find_diff_timeout_seconds=bad_timeout,  # type: ignore[arg-type]
+          )
+
+  def test_find_auto_scales_layer2_timeout_and_writes_manifest(self):
+    clean_sarif = {
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {"name": "CodeMender", "version": "1.0.0"}},
+            "results": [],
+        }],
+    }
+    self.cache.put_bytes(
+        "tasks/find/output/report.sarif",
+        json.dumps(clean_sarif).encode("utf-8"),
+    )
+    self.cache.put_receipt(
+        "find",
+        ExecutionReceipt(
+            status="SUCCESS",
+            exit_code=EXIT_OK,
+            command="find-diff",
+            task_id="find",
+            started_at="2026-10-30T00:00:00Z",
+            completed_at="2026-10-30T00:00:01Z",
+        ),
+    )
+
+    # Default launcher: Layer 2 auto-scales to 2700 + 300 = 3000s.
+    self.launcher.find(
+        self.repo_dir, base_ref="main", find_diff_timeout_seconds=2700
+    )
+    self.assertEqual(self.launcher.worker_timeouts[-1], 3000)
+    manifest = self.cache.get_manifest("find")
+    self.assertEqual(manifest.find_diff_timeout_seconds, 2700)
+
+    # Explicit per-call timeout_seconds still takes Tier 1 precedence.
+    self.launcher.find(
+        self.repo_dir,
+        base_ref="main",
+        find_diff_timeout_seconds=2700,
+        timeout_seconds=999,
+    )
+    self.assertEqual(self.launcher.worker_timeouts[-1], 999)
+
+    # Explicit constructor timeout cap is honored.
+    capped_launcher = _TestLauncher(
+        cache=self.cache, explicit_timeout_seconds=500
+    )
+    capped_launcher.find(
+        self.repo_dir, base_ref="main", find_diff_timeout_seconds=2700
+    )
+    self.assertEqual(capped_launcher.worker_timeouts[-1], 500)
+
+    # LauncherConfig(max_parallel=4) with default find_timeout_seconds still
+    # auto-scales for both higher (2700 -> 3000) and lower (600 -> 900) values.
+    default_cfg_launcher = _TestLauncher(
+        cache=self.cache, config=LauncherConfig(max_parallel=4)
+    )
+    default_cfg_launcher.find(
+        self.repo_dir, base_ref="main", find_diff_timeout_seconds=600
+    )
+    self.assertEqual(default_cfg_launcher.worker_timeouts[-1], 900)
 
   def test_find_success_splits_sarif(self):
     sarif_data = {

@@ -344,6 +344,7 @@ class Worker:
             out=out_dir,
             finding=finding,
             diff_workers=manifest.diff_workers,
+            timeout_sec=manifest.find_diff_timeout_seconds,
             auto_init="--no-init" not in manifest.extra_args,
         )
       finally:

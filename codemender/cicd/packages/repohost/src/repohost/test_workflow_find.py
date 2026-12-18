@@ -82,6 +82,34 @@ class TestWorkflowFindLifecycleAndReconciliation(WorkflowCaseBase):
     )
     self.assertIn("No security findings detected", self.host.current_summary)
     self.assertIn(STICKY_SUMMARY_MARKER, self.host.current_summary)
+    self.assertNotIn(
+        "find_diff_timeout_seconds", self.launcher.find.call_args.kwargs
+    )
+
+  def test_find_diff_timeout_seconds_forwarded_when_configured(self) -> None:
+    self.launcher.find.return_value = make_find_outcome(SARIF_CLEAN)
+    cfg = WorkflowConfig(
+        workspace_dir=self.workspace,
+        find_diff_timeout_seconds=2700,
+    )
+    outcome = Workflow(self.host, self.launcher, cfg).run_find()
+
+    self.assertTrue(outcome.ok)
+    self.assertEqual(
+        self.launcher.find.call_args.kwargs.get("find_diff_timeout_seconds"),
+        2700,
+    )
+
+  def test_workflow_config_rejects_invalid_find_diff_timeout_seconds(
+      self,
+  ) -> None:
+    for bad_timeout in (0, -1, 86401, True, "1800"):
+      with self.subTest(find_diff_timeout_seconds=bad_timeout):
+        with self.assertRaises(ValueError):
+          WorkflowConfig(
+              workspace_dir=self.workspace,
+              find_diff_timeout_seconds=bad_timeout,  # type: ignore[arg-type]
+          )
 
   # Governing: docs/openspec/specs/tech/components/repohost/spec.md#req-0002
   # Governing: docs/openspec/specs/tech/components/repohost/spec.md#req-0005

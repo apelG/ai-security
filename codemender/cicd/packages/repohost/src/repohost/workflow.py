@@ -43,6 +43,10 @@ import threading
 from typing import Any
 
 from codemender.cm import Finding
+from codemender.runner.commands.find_diff import (
+    MAX_TIMEOUT_SEC as MAX_FIND_DIFF_TIMEOUT_SECONDS,
+    MIN_TIMEOUT_SEC as MIN_FIND_DIFF_TIMEOUT_SECONDS,
+)
 from codemender.sarif import SarifDocument, SarifError
 from codemender.vcs.git import (
     SuggestionHunk,
@@ -155,6 +159,8 @@ class WorkflowConfig:
     fail_on_findings: Whether to publish security gates on the head commit.
     max_parallel: Maximum concurrent fix workers passed to `Launcher.fix()`.
     diff_workers: Parallel diff analysis worker count for `Launcher.find()`.
+    find_diff_timeout_seconds: Optional Layer 1 timeout override in seconds for
+      `cm find --diff` (`None` uses `codemender.timeouts.FIND_DIFF_TIMEOUT_SEC`).
     verify_lock_ttl_seconds: Stale lock expiration window for in-progress
       verification replies.
     max_concurrent_verifies: Maximum simultaneous active verification locks
@@ -168,6 +174,7 @@ class WorkflowConfig:
   fail_on_findings: bool = True
   max_parallel: int = 4
   diff_workers: int = 8
+  find_diff_timeout_seconds: int | None = None
   verify_lock_ttl_seconds: int = DEFAULT_VERIFY_LOCK_TTL_SECONDS
   max_concurrent_verifies: int = DEFAULT_MAX_CONCURRENT_VERIFIES
   best_effort_summary: bool = False
@@ -176,6 +183,20 @@ class WorkflowConfig:
     """Coerces `workspace_dir` to `Path` and validates numeric bounds."""
     if not isinstance(self.workspace_dir, Path):
       object.__setattr__(self, "workspace_dir", Path(self.workspace_dir))
+    if self.find_diff_timeout_seconds is not None and (
+        isinstance(self.find_diff_timeout_seconds, bool)
+        or not isinstance(self.find_diff_timeout_seconds, int)
+        or not (
+            MIN_FIND_DIFF_TIMEOUT_SECONDS
+            <= self.find_diff_timeout_seconds
+            <= MAX_FIND_DIFF_TIMEOUT_SECONDS
+        )
+    ):
+      raise ValueError(
+          "find_diff_timeout_seconds must be an integer between"
+          f" {MIN_FIND_DIFF_TIMEOUT_SECONDS} and"
+          f" {MAX_FIND_DIFF_TIMEOUT_SECONDS}"
+      )
     if self.verify_lock_ttl_seconds < 0:
       raise ValueError("verify_lock_ttl_seconds must be non-negative")
     if self.max_concurrent_verifies < 1:
@@ -1290,11 +1311,16 @@ class Workflow:
       )
 
     try:
-      find_outcome = self.launcher.find(
-          repo_dir=self.config.workspace_dir,
-          base_ref=ctx.base_sha,
-          diff_workers=self.config.diff_workers,
-      )
+      find_kwargs: dict[str, Any] = {
+          "repo_dir": self.config.workspace_dir,
+          "base_ref": ctx.base_sha,
+          "diff_workers": self.config.diff_workers,
+      }
+      if self.config.find_diff_timeout_seconds is not None:
+        find_kwargs["find_diff_timeout_seconds"] = (
+            self.config.find_diff_timeout_seconds
+        )
+      find_outcome = self.launcher.find(**find_kwargs)
     except KeyboardInterrupt:
       self.cancel()
       return self._cancelled_find_outcome()
