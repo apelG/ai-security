@@ -57,6 +57,10 @@ Configuration comes from environment variables set by `action.yml`:
   CODEMENDER_FIX                 Enable/disable `cm-runner fix` (`true` default).
   CODEMENDER_MAX_PARALLEL_FIXES  Max concurrent fix containers (`4` default).
   CODEMENDER_FAIL_ON_FINDINGS    Publish commit status gate (`true` default).
+  CODEMENDER_PR_COMMENT_HEADER   Optional Markdown header text rendered in the
+                                 sticky PR summary comment immediately before
+                                 findings (Zone 1 host-only; sanitized and
+                                 bounded to 2000 characters).
   CODEMENDER_VERIFY_REPLY_ID     In-progress reply ID emitted by `--preflight`.
   CM_TEAM_ID                     Optional; comes from the customer's workflow
                                  `env:`, not from `action.yml`. A team ID that
@@ -121,6 +125,7 @@ from launcher.local import (
 from repohost.base import RepoHost
 from repohost.formatting import (
     FINDING_TAG_RE,
+    MAX_COMMENT_HEADER_LENGTH,
     VerifyReplyStatus,
     default_render_summary,
     default_render_verify_reply,
@@ -180,6 +185,26 @@ def _parse_diff_workers(env: Mapping[str, str]) -> int:
         f" between {MIN_DIFF_WORKERS} and {MAX_DIFF_WORKERS}."
     )
   return workers
+
+
+def _parse_pr_comment_header(
+    env: Mapping[str, str], *, warn_truncation: bool = False
+) -> Optional[str]:
+  """Parses and validates optional `CODEMENDER_PR_COMMENT_HEADER`."""
+  raw = env.get("CODEMENDER_PR_COMMENT_HEADER")
+  if raw is None or not raw.strip():
+    return None
+  if "\x00" in raw:
+    raise ValueError(
+        "Invalid CODEMENDER_PR_COMMENT_HEADER: must not contain NUL bytes."
+    )
+  stripped = raw.strip()
+  if warn_truncation and len(stripped) > MAX_COMMENT_HEADER_LENGTH:
+    print(
+        "::warning::CODEMENDER_PR_COMMENT_HEADER exceeds"
+        f" {MAX_COMMENT_HEADER_LENGTH} characters and will be truncated."
+    )
+  return stripped
 
 
 def _safe_int(value: Any) -> int:
@@ -469,6 +494,7 @@ def main(
 
   try:
     _parse_diff_workers(env)
+    _parse_pr_comment_header(env)
   except ValueError as e:
     print(f"::error::{e}")
     return 1
@@ -563,6 +589,7 @@ def run_pr(
 
   try:
     diff_workers = _parse_diff_workers(env)
+    pr_comment_header = _parse_pr_comment_header(env, warn_truncation=True)
   except ValueError as e:
     print(f"::error::{e}")
     return 1
@@ -585,7 +612,9 @@ def run_pr(
           diff_workers=diff_workers,
       ),
       artifact_store=store,
-      render_summary=_build_summary_renderer(env),
+      render_summary=_build_summary_renderer(
+          env, comment_header=pr_comment_header
+      ),
       render_verify_reply=_build_verify_reply_renderer(env),
   )
   resolved_out = out_dir or (env.get("CODEMENDER_OUT_DIR") or "").strip() or None
@@ -776,6 +805,7 @@ def run_preflight(
     resolved_host = host if host is not None else create_repo_host(env)
     try:
       _parse_diff_workers(env)
+      _parse_pr_comment_header(env)
     except ValueError as e:
       print(f"::error::{e}")
       resolved_host.emit_ci_outputs({"should_run": "false"})
@@ -1052,9 +1082,18 @@ def _run_url(env: Mapping[str, str]) -> str:
 
 
 # Governing: docs/openspec/specs/tech/components/repohost/spec.md#req-0007
-def _build_summary_renderer(env: Mapping[str, str]) -> Callable[..., str]:
-  """Returns a summary renderer appending a validated GitHub Actions logs link."""
+def _build_summary_renderer(
+    env: Mapping[str, str],
+    *,
+    comment_header: Optional[str] = None,
+) -> Callable[..., str]:
+  """Returns a summary renderer with optional header and Actions logs link."""
   run_url = _run_url(env)
+  resolved_header = (
+      comment_header
+      if comment_header is not None
+      else _parse_pr_comment_header(env)
+  )
 
   def _render(
       findings: Sequence[Finding],
@@ -1062,7 +1101,10 @@ def _build_summary_renderer(env: Mapping[str, str]) -> Callable[..., str]:
       error: Optional[str] = None,
   ) -> str:
     body = default_render_summary(
-        findings, cell_statuses=cell_statuses, error=error
+        findings,
+        cell_statuses=cell_statuses,
+        error=error,
+        comment_header=resolved_header,
     )
     if run_url:
       return f"{body.rstrip()}\n\n[Workflow run logs]({run_url})\n"

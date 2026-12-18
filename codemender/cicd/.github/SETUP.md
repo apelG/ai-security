@@ -410,6 +410,7 @@ jobs:
 | `diff_workers` | Both | `'8'` | Number of concurrent workers for `cm-runner find-diff` (`1`..`16`). |
 | `log_level` | Both | `'info'` | `cm-runner` log level (`debug`, `info`, `warning`, `error`). |
 | `artifact_retention_days` | Both | `'3'` | Days to retain the uploaded `codemender-report-pr-<N>` artifact (`report.sarif`, `report.md`, `findings/*.sarif`, `fixes/*.diff`, `verified/*.sarif`). |
+| `pr_comment_header` | Both | `''` | Optional Markdown header text inserted into the sticky PR summary comment immediately before vulnerability findings (sanitized against raw HTML, images, code fences, and mentions; truncated at `2000` characters; stays host-side). |
 | `gcs_transit_bucket` | `codemender` | `''` | GCS bucket used for transit storage and report staging in Cloud Run mode (defaults to `vars.CODEMENDER_GCS_TRANSIT_BUCKET` or `codemender-reports-<project>`). |
 | `cloud_run_job_name` | `codemender` | `''` | Cloud Run Job name to execute in Cloud Run mode (defaults to `vars.CODEMENDER_CLOUD_RUN_JOB_NAME` or `'codemender-runner'`). |
 | `cloud_run_region` | `codemender` | `''` | GCP region for the Cloud Run Job (defaults to `vars.CODEMENDER_GCP_REGION` or `'us-central1'`). |

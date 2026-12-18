@@ -361,6 +361,40 @@ class TestCompositeActionsDualModeAndRunnerImage(unittest.TestCase):
         content,
     )
 
+  # Governing: docs/openspec/specs/tech/components/github/spec.md#req-0006
+  def test_both_actions_expose_pr_comment_header_via_env_only(self):
+    for action_yml in (_CODEMENDER_YML, _CODEMENDER_LOCAL_YML):
+      with self.subTest(action=str(action_yml)):
+        content = action_yml.read_text(encoding="utf-8")
+        input_match = re.search(
+            r"  pr_comment_header:\n((?:    .*\n)+)", content
+        )
+        self.assertIsNotNone(
+            input_match,
+            f"pr_comment_header input not found in {action_yml}",
+        )
+        input_block = input_match.group(1)
+        self.assertIn("required: false", input_block)
+        self.assertIn("default: ''", input_block)
+        self.assertEqual(
+            content.count(
+                "CODEMENDER_PR_COMMENT_HEADER: ${{ inputs.pr_comment_header }}"
+            ),
+            2,
+            f"Expected CODEMENDER_PR_COMMENT_HEADER in both preflight and run steps of {action_yml}",
+        )
+        for step_name in ("Pre-flight check", "Run CodeMender"):
+          step_match = re.search(
+              rf"- name: {re.escape(step_name)}\n(.*?)(?=\n    - |\Z)",
+              content,
+              re.DOTALL,
+          )
+          self.assertIsNotNone(step_match)
+          self.assertIn(
+              "CODEMENDER_PR_COMMENT_HEADER: ${{ inputs.pr_comment_header }}",
+              step_match.group(1),
+          )
+
   # Governing: docs/openspec/specs/tech/components/github/spec.md#req-0001
   # Governing: docs/openspec/specs/tech/components/runner-container-packaging/spec.md#req-0005
   def test_umbrella_and_standalone_workflows_stay_in_sync(self):

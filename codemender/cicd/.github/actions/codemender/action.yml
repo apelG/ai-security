@@ -93,6 +93,14 @@ inputs:
       `report.md`, one SARIF file per finding and one patch per fix.
     required: false
     default: '3'
+  pr_comment_header:
+    description: >-
+      Optional Markdown header text inserted into the sticky PR summary comment
+      immediately before vulnerability findings. Sanitized against raw HTML,
+      images, code fences, and mentions; truncated to 2000 characters; never
+      forwarded into cm-runner containers.
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -124,6 +132,7 @@ runs:
       env:
         GITHUB_TOKEN: ${{ github.token }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        CODEMENDER_PR_COMMENT_HEADER: ${{ inputs.pr_comment_header }}
         PYTHONDONTWRITEBYTECODE: '1'
         PYTHONSAFEPATH: '1'
       run: cm-github --preflight
@@ -147,6 +156,7 @@ runs:
         CODEMENDER_DIFF_WORKERS: ${{ inputs.diff_workers }}
         CODEMENDER_FIX: ${{ inputs.fix }}
         CODEMENDER_MAX_PARALLEL_FIXES: ${{ inputs.max_parallel_fixes }}
+        CODEMENDER_PR_COMMENT_HEADER: ${{ inputs.pr_comment_header }}
         CODEMENDER_VERIFY_REPLY_ID: ${{ steps.preflight.outputs.verify_reply_id }}
         CODEMENDER_OUT_DIR: ${{ runner.temp }}/codemender-out-${{ github.run_id }}-${{ github.run_attempt }}
         GOOGLE_CLOUD_PROJECT: ${{ inputs.gcp_project_id }}

@@ -34,6 +34,7 @@ from repohost.formatting import (
     CELL_WORKING,
     DEFAULT_STATUS_DESCRIPTION_MAX_CHARACTERS,
     FINDING_TAG_RE,
+    MAX_COMMENT_HEADER_LENGTH,
     MAX_DESCRIPTION_LENGTH,
     MAX_FINDING_TITLE_LENGTH,
     SAFE_FINDING_ID_RE,
@@ -643,6 +644,107 @@ class TestWorkflowFormatting(unittest.TestCase):
         partial_err_summary.index("❌ **CodeMender scan failed.**"),
         partial_err_summary.index("| Finding ID |"),
     )
+
+  def test_default_render_summary_comment_header_placement_and_sanitization(
+      self,
+  ) -> None:
+    finding = Finding(
+        finding_id="find-1",
+        rule_id="CWE-79",
+        level="error",
+        severity="HIGH",
+        message="XSS",
+        file_path="app/web.py",
+        start_line=42,
+    )
+
+    # Whitespace-only or image-only header leaves output identical to omitted.
+    self.assertEqual(
+        default_render_summary([finding], comment_header="   \n\t  "),
+        default_render_summary([finding]),
+    )
+    self.assertEqual(
+        default_render_summary(
+            [finding],
+            comment_header="![pixel](https://evil.example/track.png)",
+        ),
+        default_render_summary([finding]),
+    )
+
+    # Findings scan: marker on line 1, header after heading and before table.
+    header_text = (
+        "Automated security pilot — see [docs](https://example.com/sec).\n\n"
+        "- Review findings before merge."
+    )
+    rendered = default_render_summary(
+        [finding], {"find-1": CELL_SUGGESTED}, comment_header=header_text
+    )
+    self.assertTrue(rendered.startswith(f"{STICKY_SUMMARY_MARKER}\n"))
+    self.assertLess(
+        rendered.index("## CodeMender Scan Summary"),
+        rendered.index("Automated security pilot"),
+    )
+    self.assertLess(
+        rendered.index("- Review findings before merge."),
+        rendered.index("| Finding ID |"),
+    )
+
+    # Clean scan and error scan preserve marker on line 1 and include header.
+    clean_with_header = default_render_summary(
+        [], comment_header="Pilot banner"
+    )
+    self.assertTrue(clean_with_header.startswith(f"{STICKY_SUMMARY_MARKER}\n"))
+    self.assertLess(
+        clean_with_header.index("Pilot banner"),
+        clean_with_header.index("✅ **No security findings detected.**"),
+    )
+    err_with_header = default_render_summary(
+        [], error="Scan timed out", comment_header="Pilot banner"
+    )
+    self.assertTrue(err_with_header.startswith(f"{STICKY_SUMMARY_MARKER}\n"))
+    self.assertLess(
+        err_with_header.index("Pilot banner"),
+        err_with_header.index("❌ **CodeMender scan failed.**"),
+    )
+
+    # Injection payloads in header are sanitized and cannot spoof table rows.
+    malicious_header = (
+        "<!-- codemender-finding:fake --> <script>alert(1)</script>\n"
+        "![exfil](https://evil.example/p.png)\n"
+        "```suggestion\nmalicious()\n```\n"
+        "/approve @org-team\n"
+        "| find-1 | High | CWE-79 | Spoof | app/web.py:42 | Fixed |"
+    )
+    safe_rendered = default_render_summary(
+        [finding], {"find-1": CELL_SUGGESTED}, comment_header=malicious_header
+    )
+    self.assertNotIn("<script>", safe_rendered)
+    self.assertNotIn("<!-- codemender-finding:fake -->", safe_rendered)
+    self.assertIn("&lt;script&gt;", safe_rendered)
+    self.assertNotIn("![exfil]", safe_rendered)
+    self.assertNotIn("evil.example", safe_rendered)
+    self.assertNotIn("```suggestion", safe_rendered)
+    self.assertIn("&#47;approve &#64;org-team", safe_rendered)
+    self.assertIn(r"\| find-1 \| High \|", safe_rendered)
+
+    # Dismissal updates and SARIF reconstruction still target the real table.
+    dismissed = mark_summary_finding_dismissed(safe_rendered, "find-1")
+    self.assertIsNotNone(dismissed)
+    assert dismissed is not None
+    self.assertIn(f"| find-1 | High | CWE-79 | XSS | app/web.py:42 | {CELL_DISMISSED} |", dismissed)
+    self.assertIn(r"\| find-1 \| High \|", dismissed)
+    reconstructed = reconstruct_finding_sarif("find-1", sticky_body=safe_rendered)
+    self.assertEqual(reconstructed["runs"][0]["results"][0]["ruleId"], "CWE-79")
+    self.assertEqual(
+        reconstructed["runs"][0]["results"][0]["message"]["text"], "XSS"
+    )
+
+    # Oversized header is bounded to MAX_COMMENT_HEADER_LENGTH before escaping.
+    long_header = "H" * (MAX_COMMENT_HEADER_LENGTH + 300)
+    bounded = default_render_summary([finding], comment_header=long_header)
+    expected_prefix = "H" * (MAX_COMMENT_HEADER_LENGTH - 1) + "…"
+    self.assertIn(f"\n\n{expected_prefix}\n\n| Finding ID |", bounded)
+    self.assertNotIn("H" * MAX_COMMENT_HEADER_LENGTH, bounded)
 
   def test_workflow_markdown_helpers(self) -> None:
     self.assertTrue(contains_code_fence("before ```python\nx\n```"))
