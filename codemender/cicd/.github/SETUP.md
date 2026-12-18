@@ -408,6 +408,7 @@ jobs:
 | `fix` | Both | `'true'` | Run `cm-runner fix` for each finding and post suggestions/patches on the PR (`'false'` to scan only). |
 | `max_parallel_fixes` | Both | `'4'` | Maximum number of `cm-runner fix` jobs/containers to run concurrently. |
 | `diff_workers` | Both | `'8'` | Number of concurrent workers for `cm-runner find-diff` (`1`..`16`). |
+| `find_diff_timeout_seconds` | Both | `''` (`1800`) | Optional override in seconds for the Layer 1 `cm find --diff` timeout (`1`..`86400`; default `1800`s / 30m). Enclosing container timeout auto-scales by `+300s`; values above `3000`s require also raising Terraform `runner_timeout` (Cloud Run), workflow `timeout-minutes`, and GCP WIF token lifetime. |
 | `log_level` | Both | `'info'` | `cm-runner` log level (`debug`, `info`, `warning`, `error`). |
 | `artifact_retention_days` | Both | `'3'` | Days to retain the uploaded `codemender-report-pr-<N>` artifact (`report.sarif`, `report.md`, `findings/*.sarif`, `fixes/*.diff`, `verified/*.sarif`). |
 | `gcs_transit_bucket` | `codemender` | `''` | GCS bucket used for transit storage and report staging in Cloud Run mode (defaults to `vars.CODEMENDER_GCS_TRANSIT_BUCKET` or `codemender-reports-<project>`). |

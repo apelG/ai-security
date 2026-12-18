@@ -52,7 +52,9 @@ from typing import Any
 import attrs
 from codemender.runner import exit_codes
 from codemender.runner.commands.find_diff import MAX_DIFF_WORKERS
+from codemender.runner.commands.find_diff import MAX_TIMEOUT_SEC
 from codemender.runner.commands.find_diff import MIN_DIFF_WORKERS
+from codemender.runner.commands.find_diff import MIN_TIMEOUT_SEC
 from codemender.sarif import SarifDocument
 from launcher import timeouts as _timeouts
 from launcher import validators
@@ -633,6 +635,7 @@ class Launcher(abc.ABC):
     """Executes the container worker and returns the process exit code."""
 
   # Governing: docs/openspec/specs/launcher/spec.md#req-0003
+  # Governing: docs/openspec/specs/tech/components/timeouts/spec.md#req-0002
   def find(
       self,
       repo_dir: Path | str,
@@ -640,14 +643,43 @@ class Launcher(abc.ABC):
       *,
       diff_workers: int | None = None,
       timeout_seconds: int | None = None,
+      find_diff_timeout_seconds: int | None = None,
   ) -> FindOutcome:
     """Orchestrates differential scanning and returns a FindOutcome."""
     cache = self._require_cache()
 
     validators.check_git_ref(base_ref, field_name="base_ref")
 
+    if find_diff_timeout_seconds is not None:
+      if (
+          isinstance(find_diff_timeout_seconds, bool)
+          or not isinstance(find_diff_timeout_seconds, int)
+          or not (
+              MIN_TIMEOUT_SEC <= find_diff_timeout_seconds <= MAX_TIMEOUT_SEC
+          )
+      ):
+        raise ValidationError(
+            f"find_diff_timeout_seconds must be between {MIN_TIMEOUT_SEC} and"
+            f" {MAX_TIMEOUT_SEC}, got {find_diff_timeout_seconds!r}."
+        )
+
     if timeout_seconds is None:
-      timeout_seconds = self.config.find_timeout_seconds
+      if find_diff_timeout_seconds is not None:
+        # Preserve the Layer 1 < Layer 2 overhead buffer when Layer 1 is
+        # overridden without an explicit per-call or constructor container cap.
+        derived_timeout = (
+            find_diff_timeout_seconds + _timeouts.CONTAINER_OVERHEAD_BUFFER_SEC
+        )
+        if self._explicit_timeout_seconds is not None:
+          timeout_seconds = self._explicit_timeout_seconds
+        elif self.config.find_timeout_seconds != DEFAULT_FIND_TIMEOUT_SECONDS:
+          timeout_seconds = max(
+              derived_timeout, self.config.find_timeout_seconds
+          )
+        else:
+          timeout_seconds = derived_timeout
+      else:
+        timeout_seconds = self.config.find_timeout_seconds
 
     if diff_workers is not None:
       if (
@@ -670,6 +702,7 @@ class Launcher(abc.ABC):
         task_id=task_id,
         base_ref=base_ref,
         diff_workers=diff_workers,
+        find_diff_timeout_seconds=find_diff_timeout_seconds,
     )
     cache.put_manifest(task_id, manifest)
 

@@ -279,10 +279,16 @@ class TestFindDiffConfigFromArgs(FindDiffTestBase):
 
   def test_custom_diff_workers_is_preserved(self):
     args = argparse.Namespace(
-        repo=self.repo, base="origin/main", out=None, diff_workers=16
+        repo=self.repo,
+        base="origin/main",
+        out=None,
+        diff_workers=16,
+        timeout_sec=2700,
     )
     cfg = find_diff.config_from_args(args)
     self.assertEqual(cfg.diff_workers, 16)
+    self.assertEqual(cfg.timeout_sec, 2700.0)
+    self.assertIsInstance(cfg.timeout_sec, float)
 
   def test_strips_surrounding_whitespace_on_base(self):
     args = argparse.Namespace(repo=self.repo, base="  origin/main \n", out=None)
@@ -353,6 +359,32 @@ class TestFindDiffValidate(FindDiffTestBase):
         self.assertEqual(rc, exit_codes.USAGE)
         self.assertEqual(stdout, "")
         self.assertIn("--diff-workers", stderr)
+        self.assertEqual(adapter.calls, [])
+
+  def test_invalid_timeout_sec_exits_usage_with_empty_stdout(self):
+    for bad_timeout in (
+        0,
+        -10,
+        find_diff.MAX_TIMEOUT_SEC + 1,
+        True,
+        False,
+        float("inf"),
+        float("nan"),
+        "1800",
+    ):
+      with self.subTest(timeout_sec=bad_timeout):
+        adapter = RecordingCmAdapter()
+        cfg = find_diff.FindDiffConfig(
+            repo=Path(self.repo),
+            base="HEAD",
+            timeout_sec=bad_timeout,  # type: ignore[arg-type]
+        )
+
+        rc, stdout, stderr = self.execute_find_diff(cfg, adapter)
+
+        self.assertEqual(rc, exit_codes.USAGE)
+        self.assertEqual(stdout, "")
+        self.assertIn("--timeout-sec", stderr)
         self.assertEqual(adapter.calls, [])
 
   def test_nonexistent_repo_exits_usage_with_empty_stdout(self):
@@ -538,6 +570,19 @@ class TestFindDiffAdapterExecutionAndSarifOutput(FindDiffTestBase):
             "NONE",
         ],
     )
+
+  def test_custom_timeout_sec_passed_to_cm_find(self):
+    adapter = RecordingCmAdapter()
+    repo_path = Path(self.repo).resolve()
+    cfg = find_diff.FindDiffConfig(
+        repo=repo_path, base="origin/main", timeout_sec=2700
+    )
+
+    rc, _, stderr = self.execute_find_diff(cfg, adapter)
+
+    self.assertEqual(rc, exit_codes.OK, stderr)
+    self.assertEqual(adapter.calls[0]["timeout_sec"], 2700.0)
+    self.assertIsInstance(adapter.calls[0]["timeout_sec"], float)
 
   def test_clean_diff_with_zero_findings_emits_compact_sarif_and_exits_zero(self):
     repo_path = Path(self.repo).resolve()
@@ -1161,6 +1206,27 @@ esac
             "--repo",
             self.repo,
             "--diff-workers",
+            "abc",
+        ],
+        "timeout-sec below min": [
+            "find-diff",
+            "--repo",
+            self.repo,
+            "--timeout-sec",
+            "0",
+        ],
+        "timeout-sec above max": [
+            "find-diff",
+            "--repo",
+            self.repo,
+            "--timeout-sec",
+            "86401",
+        ],
+        "timeout-sec non-integer": [
+            "find-diff",
+            "--repo",
+            self.repo,
+            "--timeout-sec",
             "abc",
         ],
         "unknown flag --staged": ["find-diff", "--staged"],

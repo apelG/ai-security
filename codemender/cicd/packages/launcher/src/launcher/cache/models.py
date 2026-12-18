@@ -30,7 +30,9 @@ from typing import Any, Self
 
 import attrs
 from codemender.runner.commands.find_diff import MAX_DIFF_WORKERS
+from codemender.runner.commands.find_diff import MAX_TIMEOUT_SEC
 from codemender.runner.commands.find_diff import MIN_DIFF_WORKERS
+from codemender.runner.commands.find_diff import MIN_TIMEOUT_SEC
 from launcher import validators
 from launcher.validators import ValidationError
 
@@ -171,6 +173,16 @@ class RunManifest(_JsonWireModel):
               "RunManifest.diff_workers",
               min_value=MIN_DIFF_WORKERS,
               max_value=MAX_DIFF_WORKERS,
+          )
+      ),
+  )
+  find_diff_timeout_seconds: int | None = attrs.field(
+      default=None,
+      converter=attrs.converters.optional(
+          validators.convert_int(
+              "RunManifest.find_diff_timeout_seconds",
+              min_value=MIN_TIMEOUT_SEC,
+              max_value=MAX_TIMEOUT_SEC,
           )
       ),
   )

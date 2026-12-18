@@ -73,6 +73,15 @@ inputs:
       Number of concurrent workers for `cm-runner find-diff` (1..16).
     required: false
     default: '8'
+  find_diff_timeout_seconds:
+    description: >-
+      Optional override in seconds for the Layer 1 `cm find --diff` timeout
+      (1..86400; defaults to 1800s / 30m when empty). The enclosing container
+      timeout automatically scales by +300s to preserve overhead buffers.
+      Values above 3000s require also increasing Terraform `runner_timeout`,
+      workflow `timeout-minutes`, and GCP WIF token lifetime.
+    required: false
+    default: ''
   log_level:
     description: cm-runner log level (debug, info, warning, error). Logs go to the job log.
     required: false
@@ -124,6 +133,7 @@ runs:
       env:
         GITHUB_TOKEN: ${{ github.token }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS: ${{ inputs.find_diff_timeout_seconds }}
         PYTHONDONTWRITEBYTECODE: '1'
         PYTHONSAFEPATH: '1'
       run: cm-github --preflight
@@ -145,6 +155,7 @@ runs:
         CODEMENDER_BACKEND: "cloudrun"
         CODEMENDER_LOG_LEVEL: ${{ inputs.log_level }}
         CODEMENDER_DIFF_WORKERS: ${{ inputs.diff_workers }}
+        CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS: ${{ inputs.find_diff_timeout_seconds }}
         CODEMENDER_FIX: ${{ inputs.fix }}
         CODEMENDER_MAX_PARALLEL_FIXES: ${{ inputs.max_parallel_fixes }}
         CODEMENDER_VERIFY_REPLY_ID: ${{ steps.preflight.outputs.verify_reply_id }}

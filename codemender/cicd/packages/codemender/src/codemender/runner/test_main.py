@@ -87,6 +87,25 @@ class TestDispatch(unittest.TestCase):
       self.assertEqual(find_cfg.base, "origin/main")
       self.assertEqual(find_cfg.out, self.out_dir.resolve())
       self.assertEqual(find_cfg.diff_workers, find_diff.DEFAULT_DIFF_WORKERS)
+      self.assertEqual(find_cfg.timeout_sec, 1800.0)
+
+  def test_find_diff_forwards_custom_timeout_sec(self) -> None:
+    with (
+        mock.patch.object(init, "run", return_value=exit_codes.OK),
+        mock.patch.object(
+            find_diff, "run", return_value=exit_codes.OK
+        ) as mock_find_diff,
+    ):
+      rc = cli_main.dispatch(
+          "find-diff",
+          self.adapter,
+          repo=self.repo_dir,
+          base="origin/main",
+          timeout_sec=2700,
+      )
+      self.assertEqual(rc, exit_codes.OK)
+      find_cfg = mock_find_diff.call_args.args[0]
+      self.assertEqual(find_cfg.timeout_sec, 2700.0)
 
   def test_fix_and_verify_respect_auto_init_flag(self) -> None:
     with (

@@ -51,6 +51,9 @@ Configuration comes from environment variables set by `action.yml`:
   CODEMENDER_CONTAINER_RUNTIME   `runsc` (gVisor, default) or `runc`.
   CODEMENDER_DIFF_WORKERS        Number of concurrent diff workers (1..16).
                                  Default: 8.
+  CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS
+                                 Optional Layer 1 timeout override in seconds
+                                 for `cm find --diff` (1..86400; default 1800).
   CODEMENDER_OUT_DIR             Host path where `report.sarif`, `report.md`,
                                  `findings/*.sarif`, `fixes/*.diff`, and
                                  `verified/*.sarif` are exported. Optional.
@@ -93,7 +96,9 @@ from codemender.cm import Finding
 from codemender.runner.commands.find_diff import (
     DEFAULT_DIFF_WORKERS,
     MAX_DIFF_WORKERS,
+    MAX_TIMEOUT_SEC as MAX_FIND_DIFF_TIMEOUT_SECONDS,
     MIN_DIFF_WORKERS,
+    MIN_TIMEOUT_SEC as MIN_FIND_DIFF_TIMEOUT_SECONDS,
 )
 # Governing: docs/openspec/specs/tech/components/launcher/spec.md#req-0001
 # Governing: docs/openspec/specs/tech/components/repohost/spec.md#req-0001
@@ -180,6 +185,53 @@ def _parse_diff_workers(env: Mapping[str, str]) -> int:
         f" between {MIN_DIFF_WORKERS} and {MAX_DIFF_WORKERS}."
     )
   return workers
+
+
+def _parse_find_diff_timeout_seconds(
+    env: Mapping[str, str], *, warn_layer3: bool = False
+) -> Optional[int]:
+  """Parses and validates optional `CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS`."""
+  raw = (env.get("CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS") or "").strip()
+  if not raw:
+    return None
+  try:
+    timeout_sec = int(raw)
+  except ValueError as e:
+    raise ValueError(
+        f"Invalid CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS {raw!r}; expected an"
+        f" integer between {MIN_FIND_DIFF_TIMEOUT_SECONDS} and"
+        f" {MAX_FIND_DIFF_TIMEOUT_SECONDS}."
+    ) from e
+  if not (
+      MIN_FIND_DIFF_TIMEOUT_SECONDS
+      <= timeout_sec
+      <= MAX_FIND_DIFF_TIMEOUT_SECONDS
+  ):
+    raise ValueError(
+        f"Invalid CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS {timeout_sec}; expected"
+        f" an integer between {MIN_FIND_DIFF_TIMEOUT_SECONDS} and"
+        f" {MAX_FIND_DIFF_TIMEOUT_SECONDS}."
+    )
+  if warn_layer3:
+    derived_container_timeout = (
+        timeout_sec + _launcher_timeouts.CONTAINER_OVERHEAD_BUFFER_SEC
+    )
+    safe_layer2_ceiling = (
+        _launcher_timeouts.SANDBOX_JOB_TIMEOUT_SECONDS
+        - _launcher_timeouts.JOB_OVERHEAD_BUFFER_SEC
+    )
+    if derived_container_timeout > safe_layer2_ceiling:
+      print(
+          "::warning::CODEMENDER_FIND_DIFF_TIMEOUT_SECONDS="
+          f"{timeout_sec}s yields a {derived_container_timeout}s container"
+          " timeout, which approaches or exceeds the default"
+          f" {_launcher_timeouts.SANDBOX_JOB_TIMEOUT_SECONDS}s"
+          f" ({WORKFLOW_TIMEOUT_MINUTES}m) Layer 3 job/workflow/WIF ceiling."
+          " Ensure Terraform runner_timeout (Cloud Run), workflow"
+          " timeout-minutes, and GCP WIF credential lifetime are raised"
+          " accordingly."
+      )
+  return timeout_sec
 
 
 def _safe_int(value: Any) -> int:
@@ -469,6 +521,7 @@ def main(
 
   try:
     _parse_diff_workers(env)
+    _parse_find_diff_timeout_seconds(env)
   except ValueError as e:
     print(f"::error::{e}")
     return 1
@@ -563,6 +616,9 @@ def run_pr(
 
   try:
     diff_workers = _parse_diff_workers(env)
+    find_diff_timeout_seconds = _parse_find_diff_timeout_seconds(
+        env, warn_layer3=True
+    )
   except ValueError as e:
     print(f"::error::{e}")
     return 1
@@ -583,6 +639,7 @@ def run_pr(
           fail_on_findings=fail_on_findings_enabled(env),
           max_parallel=resolved_parallel,
           diff_workers=diff_workers,
+          find_diff_timeout_seconds=find_diff_timeout_seconds,
       ),
       artifact_store=store,
       render_summary=_build_summary_renderer(env),
@@ -776,6 +833,7 @@ def run_preflight(
     resolved_host = host if host is not None else create_repo_host(env)
     try:
       _parse_diff_workers(env)
+      _parse_find_diff_timeout_seconds(env)
     except ValueError as e:
       print(f"::error::{e}")
       resolved_host.emit_ci_outputs({"should_run": "false"})

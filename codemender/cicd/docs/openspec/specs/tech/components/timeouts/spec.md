@@ -102,7 +102,12 @@ each boundary whenever the caller has not supplied an explicit override:
    any base timeout or buffer automatically updates downstream ceilings without
    violating `Layer 1 < Layer 2 < Layer 3`. Explicit per-call timeouts MUST take
    precedence over launcher-level configured overrides, which MUST take
-   precedence over derived per-command defaults.
+   precedence over derived per-command defaults. When a caller overrides the
+   Layer 1 `find-diff` timeout (`1..86400` seconds) without supplying an
+   explicit per-call or constructor container ceiling, `Launcher.find()` MUST
+   automatically derive the Layer 2 container timeout as
+   `find_diff_timeout_seconds + CONTAINER_OVERHEAD_BUFFER_SEC` so the container
+   ceiling does not terminate the scan before the overridden Layer 1 timeout.
 
 #### Scenario: Wedged Task Container Terminates Before Sandbox Job Ceiling
 

@@ -41,6 +41,7 @@ class TestRunManifest(unittest.TestCase):
             task_id="find",
             base_ref="origin/main",
             diff_workers="4",  # type: ignore[arg-type]
+            find_diff_timeout_seconds="2700",  # type: ignore[arg-type]
             log_level="debug",
             extra_args=["--foo", "bar"],  # type: ignore[arg-type]
         ),
@@ -143,6 +144,30 @@ class TestRunManifest(unittest.TestCase):
             "base_ref": "main",
             "diff_workers": "not-an-int",
         },
+        {
+            "command": "find-diff",
+            "task_id": "find",
+            "base_ref": "main",
+            "find_diff_timeout_seconds": 0,
+        },
+        {
+            "command": "find-diff",
+            "task_id": "find",
+            "base_ref": "main",
+            "find_diff_timeout_seconds": 86401,
+        },
+        {
+            "command": "find-diff",
+            "task_id": "find",
+            "base_ref": "main",
+            "find_diff_timeout_seconds": True,
+        },
+        {
+            "command": "find-diff",
+            "task_id": "find",
+            "base_ref": "main",
+            "find_diff_timeout_seconds": "not-an-int",
+        },
         {"command": "init", "task_id": "init", "extra_args": "--bare-str"},
         {
             "command": "init",
@@ -174,6 +199,10 @@ class TestRunManifest(unittest.TestCase):
       with self.subTest(payload=payload):
         with self.assertRaises(ValidationError):
           RunManifest.from_dict(payload)
+
+  def test_unset_find_diff_timeout_seconds_omitted_from_dict(self):
+    manifest = RunManifest(command="find-diff", task_id="find", base_ref="main")
+    self.assertNotIn("find_diff_timeout_seconds", manifest.to_dict())
 
 
 class TestExecutionReceipt(unittest.TestCase):

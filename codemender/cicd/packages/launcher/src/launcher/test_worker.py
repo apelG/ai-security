@@ -343,6 +343,7 @@ class TestWorkerTaskExecution(unittest.TestCase):
         task_id="find",
         base_ref="origin/main",
         diff_workers=4,
+        find_diff_timeout_seconds=2700,
         log_level="debug",
         extra_args=("--no-init",),
     )
@@ -353,6 +354,7 @@ class TestWorkerTaskExecution(unittest.TestCase):
     (self.work_dir / "stale.txt").write_text("stale", encoding="utf-8")
 
     observed_workers: list[int] = []
+    observed_timeouts: list[float] = []
 
     def _fake_find_diff(
         cfg: find_diff.FindDiffConfig, adapter: CmAdapter, emitter=None
@@ -360,7 +362,9 @@ class TestWorkerTaskExecution(unittest.TestCase):
       self.assertIs(adapter, self.adapter)
       self.assertEqual(cfg.base, "origin/main")
       assert cfg.diff_workers is not None
+      assert cfg.timeout_sec is not None
       observed_workers.append(cfg.diff_workers)
+      observed_timeouts.append(cfg.timeout_sec)
       self.assertIsNotNone(cfg.out)
       assert cfg.out is not None
       self.assertTrue((cfg.repo / ".git" / "HEAD").is_file())
@@ -418,6 +422,7 @@ class TestWorkerTaskExecution(unittest.TestCase):
     mock_init_run.assert_not_called()
     self.assertEqual(mock_find_run.call_count, 2)
     self.assertEqual(observed_workers, [4, find_diff.DEFAULT_DIFF_WORKERS])
+    self.assertEqual(observed_timeouts, [2700.0, 1800.0])
     self.assertEqual(rc, EXIT_OK)
     self.assertEqual(rc_default, EXIT_OK)
     self.assertEqual(stdout_buf.getvalue(), "")

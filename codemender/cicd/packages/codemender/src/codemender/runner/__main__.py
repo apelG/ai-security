@@ -35,6 +35,7 @@ import logging
 from pathlib import Path
 import sys
 
+from codemender import timeouts
 from codemender.cm import CmAdapter
 from codemender.runner import exit_codes
 from codemender.runner.commands import find_diff
@@ -193,6 +194,17 @@ def build_parser() -> argparse.ArgumentParser:
           f"(default: {find_diff.DEFAULT_DIFF_WORKERS})"
       ),
   )
+  find_diff_parser.add_argument(
+      "--timeout-sec",
+      type=int,
+      default=None,
+      metavar="SECONDS",
+      help=(
+          "timeout in seconds for 'cm find --diff', "
+          f"{find_diff.MIN_TIMEOUT_SEC}..{find_diff.MAX_TIMEOUT_SEC} "
+          f"(default: {int(timeouts.FIND_DIFF_TIMEOUT_SEC)})"
+      ),
+  )
   fix_parser = subparsers.add_parser(
       "fix",
       parents=[common],
@@ -269,6 +281,7 @@ def dispatch(
     out: Path | str | None = None,
     finding: Path | str | None = None,
     diff_workers: int | None = None,
+    timeout_sec: float | None = None,
     auto_init: bool = True,
     emitter: EventEmitter | None = None,
 ) -> int:
@@ -284,6 +297,8 @@ def dispatch(
     finding: Optional single-finding SARIF path (or `"-"`) for `fix`/`verify`.
     diff_workers: Optional concurrent `cm find --diff` worker count (`None`
       uses `FindDiffConfig`'s default).
+    timeout_sec: Optional `cm find --diff` timeout in seconds (`None` uses
+      `codemender.timeouts.FIND_DIFF_TIMEOUT_SEC`).
     auto_init: Whether to run `init` automatically before repository commands.
     emitter: Optional `EventEmitter` for stdout payloads; defaults to a discard
       in-memory stream for `find-diff`, `fix`, and `verify` (`None` for `init`).
@@ -322,6 +337,7 @@ def dispatch(
               base=base,
               out=out_path,
               diff_workers=diff_workers,
+              timeout_sec=timeout_sec,
           ),
           adapter,
           cmd_emitter,
@@ -388,6 +404,7 @@ def main(argv: Sequence[str] | None = None) -> int:
       out=getattr(args, "out", None),
       finding=getattr(args, "finding", None),
       diff_workers=getattr(args, "diff_workers", None),
+      timeout_sec=getattr(args, "timeout_sec", None),
       auto_init=args.auto_init,
       emitter=emitter,
   )
